@@ -39,6 +39,10 @@ enum Command {
         /// Directory the daemon should watch (defaults to `./.aotf-watch`).
         #[arg(long, default_value = ".aotf-watch")]
         dir: PathBuf,
+        /// Docker container id to follow for stdout/stderr error lines.
+        /// Repeat the flag to watch multiple containers.
+        #[arg(long = "watch-docker-container", value_name = "CONTAINER_ID")]
+        docker_container: Vec<String>,
     },
     /// Audit log inspection.
     Audit {
@@ -113,12 +117,15 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Init => commands::init::run(&runtime),
-        Command::Watch { dir } => {
+        Command::Watch {
+            dir,
+            docker_container,
+        } => {
             // Watch is foreground & blocking; run inside a tokio runtime.
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            rt.block_on(commands::watch::run(&runtime, &dir))
+            rt.block_on(commands::watch::run(&runtime, &dir, &docker_container))
         }
         Command::Audit {
             command: AuditCommand::Ls { limit, since },
