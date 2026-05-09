@@ -151,7 +151,60 @@ RS
 
   log "Scenario B: PASS (finding=$finding_id)"
 }
-scenario_c() { log "Scenario C: PENDING (Phase 3 task 3.4)"; }
+scenario_c() {
+  log "Scenario C: aotf fix --yes blocks at gate 2 (low confidence)"
+  cd "$TMPDIR_PATH"
+
+  # Git identity for commits (idempotent — scenario A only `git init`s,
+  # later commits + tags need user.email/name set).
+  git config user.email "dogfood@aotf.local"
+  git config user.name "dogfood"
+
+  # Seed src/x.rs and commit so HEAD exists (gate 4's `git tag` and
+  # gate 5's `.aotf/lock` both expect a working tree).
+  mkdir -p src
+  echo "a" > src/x.rs
+  git add src/x.rs >/dev/null
+  git commit -q -m "seed src/x.rs"
+
+  # Seed a "diagnose:" audit row with confidence 0.4 (below the 0.7
+  # default floor) and a diff that *would* apply cleanly. The fix
+  # engine must block at gate 2 before reaching apply.
+  local finding_id_c="019e0c00-0000-7000-8000-c0000000000c"
+  local payload_c
+  payload_c="$(cat <<'JSON'
+{"diagnosis":{"file":"src/x.rs","line":1,"summary":"low conf seed","suggestedDiff":"--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+fixed\n","reasoning":"shaky"},"confidence":0.4}
+JSON
+)"
+  sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+    "INSERT INTO audit_entry(finding_id, tier, decision, reason, created_micros, payload_json) \
+     VALUES('$finding_id_c', 'DRAFT', 'ALLOW', 'diagnose: low-conf seed', 100, '$payload_c')"
+
+  # Run aotf fix --yes; expect non-zero exit, gate-2 message in stderr.
+  set +e
+  output="$("$AOTF" fix "$finding_id_c" --yes 2>&1)"
+  exit_code=$?
+  set -e
+
+  [[ "$exit_code" -ne 0 ]] \
+    || fail "aotf fix should have exited non-zero (output: $output)"
+  printf '%s\n' "$output" | grep -qi "confidence" \
+    || fail "missing 'confidence' message: $output"
+  printf '%s\n' "$output" | grep -q "0.40" \
+    || fail "missing actual confidence (0.40): $output"
+  printf '%s\n' "$output" | grep -q "override-confidence" \
+    || fail "missing override hint: $output"
+
+  # Audit log: exactly one fix DENY row for this finding_id.
+  local deny_count
+  deny_count="$(sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+    "SELECT COUNT(*) FROM audit_entry \
+     WHERE reason LIKE 'fix:%' AND decision='DENY' AND finding_id='$finding_id_c'")"
+  [[ "$deny_count" == "1" ]] \
+    || fail "expected 1 fix DENY row for $finding_id_c, got $deny_count"
+
+  log "Scenario C: PASS"
+}
 scenario_d() { log "Scenario D: PENDING (Phase 3 task 3.5)"; }
 scenario_e() { log "Scenario E: PENDING (Phase 3 task 3.6)"; }
 scenario_f() { log "Scenario F: PENDING (Phase 3 task 3.7)"; }
