@@ -18,45 +18,98 @@ in shaping the design, feedback on the docs is extremely welcome.
 
 ## Quickstart
 
-The current binaries cover the foundational user loop: initialize a
-workspace, watch for file events, and run a diagnose against any
-finding. The full fix engine (`aotf fix`, `aotf rollback`) is wired
-behind the same CLI but currently denies any IRREVERSIBLE attempt
-under the walking-skeleton policy until the FR-106 consent token
-lands.
+The current binaries cover the full demoable wedge: workspace setup,
+file-event watching, AI diagnosis, the 5-gate fix engine, and rollback.
+Three binaries ship together: `aotf` (CLI), `aotfd` (daemon), and
+`aotf-gatekeeper` (safety subprocess). They must live in the same
+directory because `aotf watch` and `aotfd` resolve their children by
+relative path.
+
+### Install
 
 ```bash
-# Build the binaries (workspace, debug — release with --release).
-cargo build --workspace
+# From a fresh clone:
+cargo build --release --workspace
 
-# Initialize an AOTF workspace in a project. Lays down ~/.aotf/config.toml,
-# .aotf-watch/, and a .git/hooks/pre-push stub.
-./target/debug/aotf init
+# Install all three binaries side-by-side. Either ~/.cargo/bin (cargo
+# convention) or ~/.local/bin (XDG convention) works — pick one.
+cp target/release/aotf target/release/aotfd target/release/aotf-gatekeeper ~/.cargo/bin/
 
-# Spawn the daemon. Watches .aotf-watch/ for create + modify events
-# and emits Findings via the gatekeeper subprocess.
-#   AOTF_BACKEND=mock — use the in-process MockDriver instead of
-#                      requiring `claude-code` on PATH.
-AOTF_BACKEND=mock ./target/debug/aotfd --watch-dir .aotf-watch &
-
-# Drop a file into the watched directory; the daemon emits a Finding
-# and the diagnose dispatch records a Decision audit row.
-echo "fn main() {}" > .aotf-watch/main.rs
-
-# Inspect the audit log.
-./target/debug/aotf audit ls
-./target/debug/aotf decisions
-
-# Run diagnose against a specific finding (id from the audit log).
-AOTF_BACKEND=mock ./target/debug/aotf diagnose <finding-id>
+aotf --help    # init / watch / audit / decisions / fix / diagnose / rollback / doctor
 ```
 
-For an end-to-end script that exercises every scenario the wedge
-supports (init, watch, diagnose, fix gating, auto-rollback, manual
-rollback, multi-file IRREVERSIBLE deny), see
-[`scripts/dogfood.sh`](./scripts/dogfood.sh).
+### The watcher loop
 
-See [`docs/`](./docs) for the current product thinking.
+```bash
+mkdir myproject && cd myproject
+git init -q
+
+# Lays down ~/.aotf/config.toml, .aotf-watch/, and .git/hooks/pre-push.
+aotf init
+
+# Spawn the daemon. AOTF_BACKEND=mock uses the in-process MockDriver
+# so you don't need `claude-code` on PATH for the demo.
+AOTF_BACKEND=mock aotfd --watch-dir .aotf-watch &
+
+# Trigger a Finding via any file event in the watched directory.
+echo "fn main() {}" > .aotf-watch/example.rs
+
+# Inspect what the daemon recorded.
+aotf audit ls          # all rows: gatekeeper gate.evaluate + diagnose dispatch
+aotf decisions         # diagnose-prefixed rows only, with confidence
+aotf diagnose <id>     # structured DiagnosisOutput JSON for one finding
+
+kill %1                # stop the daemon
+```
+
+A single file event produces two audit rows: one from the gatekeeper
+(`DRAFT` tier evaluation) and one from `aotfd`'s diagnose dispatch
+(`diagnose: …` reason, confidence in payload).
+
+### The fix engine
+
+`aotf fix <finding-id> --yes` runs the five gates (diff preview →
+confidence floor → blast radius → rollback ref tag → per-repo mutex),
+applies the patch via `git apply`, and re-runs `cargo build && cargo
+test` as the verify step. On verify failure it auto-rolls back to the
+rollback tag (FR-33). Multi-file diffs escalate the gatekeeper tier
+to `EXECUTE_IRREVERSIBLE`, which the walking-skeleton policy denies
+until FR-106 (consent token) lands.
+
+`aotf rollback <finding-id>` is the escape hatch — `git reset --hard`
+to the rollback tag regardless of merge state (FR-29). Every fix
+outcome (allow / deny / auto-rollback) and every rollback writes one
+audit row tagged with a category prefix (`fix:` / `rollback:`).
+
+For a complete end-to-end walkthrough that exercises all seven
+scenarios the wedge supports (init, watcher, diagnose, fix-blocked,
+fix-applied, auto-rollback, manual rollback, multi-file IRREVERSIBLE
+deny), run [`scripts/dogfood.sh`](./scripts/dogfood.sh) against a
+fresh tempdir.
+
+### Known limitations
+
+- **`aotf fix` defaults to `cargo build && cargo test`** as the verify
+  command. There's no `--verify-command` CLI flag yet, so projects
+  without a `Cargo.toml` see verify fail with a confusing "no
+  Cargo.toml" error and trigger auto-rollback. Workaround: drop a
+  minimal Cargo crate, or use `scripts/dogfood.sh`'s pattern.
+- **A failed `aotf fix` for a given finding leaves the rollback tag
+  behind.** Apply-failure cleans the tag up; verify-failure does not
+  (the tag was the auto-rollback target, so it's load-bearing during
+  the rollback). Re-running `aotf fix` for the same finding-id needs
+  `git tag -d aotf/rollback/<id>` first.
+- **`EXECUTE_IRREVERSIBLE` always denies** until FR-106 (consent
+  token / WebAuthn) lands. This is by design — the walking-skeleton
+  trust surface keeps the deny-by-default invariant intact.
+- **`aotf audit ls` truncates finding IDs to 24 chars** for display.
+  Downstream commands need the full UUID; query directly via
+  `sqlite3 ~/.aotf/run/audit.db "SELECT finding_id FROM audit_entry"`
+  until a `--no-truncate` / `--format json` flag lands.
+
+See [`docs/MVP-PROGRESS.md`](./docs/MVP-PROGRESS.md) for the full task
+list, [`docs/`](./docs) for the canonical PRD + architecture, and
+[`CHANGELOG.md`](./CHANGELOG.md) for what shipped.
 
 ## What It Is
 
@@ -103,13 +156,24 @@ Tracking in [`docs/epics.md`](./docs/epics.md).
 
 ## Getting Involved
 
-Because the code isn't written yet, the highest-leverage contribution right now is **feedback on the planning docs**:
+The walking-skeleton wedge is now runnable end-to-end (see Quickstart).
+High-leverage contributions:
 
-- Open an issue with comments on the PRD, architecture, or epic scope
-- Challenge the three-pillar framing — is anything missing, or over-scoped for v0.1?
-- Share related prior art (tools that tried this, tools that failed, research papers)
+- **Try the wedge.** Run `scripts/dogfood.sh` against a fresh tempdir
+  and report anything that surprises you — UX gaps, error messages
+  that don't help, missing flags. The Quickstart's "Known
+  limitations" list is the current honest accounting; finding more is
+  useful.
+- **Feedback on the planning docs.** PRD, architecture, and epic
+  scope all welcome critical reads. Open an issue with comments.
+- **Challenge the three-pillar framing.** Anything missing, or
+  over-scoped for v0.1?
+- **Share related prior art.** Tools that tried this, tools that
+  failed, research papers — all useful inputs for the design pass on
+  the next wedge (FR-106 consent token, real `claude-code` driver,
+  Telegram adapter).
 
-Once the MVP skeleton lands, a proper `CONTRIBUTING.md` will be added.
+A proper `CONTRIBUTING.md` lands once the v0.0.3 release pass closes.
 
 ## License
 
