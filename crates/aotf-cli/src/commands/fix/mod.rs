@@ -24,6 +24,7 @@
 //! and where the work is queued.
 
 pub mod apply;
+pub mod audit;
 pub mod gates;
 pub mod verify;
 
@@ -31,8 +32,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use aotf_diagnose::DiagnosisOutput;
-use aotf_storage::Storage;
+use aotf_storage::{AuditDecision, Storage};
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::paths;
 
@@ -104,38 +106,93 @@ pub fn run_in(
     // is mid-apply.
     let _lock_guard = gates::gate_repo_mutex(repo_dir)?;
 
-    // Apply the patch. On failure, clean up the rollback tag so a stale
-    // `aotf/rollback/<finding-id>` doesn't outlive a fix that never
-    // committed anything.
+    // Open the audit DB read-write so this run can record its outcome.
+    // (gatekeeper holds its own writer for diagnose rows; SQLite WAL
+    // handles concurrent appenders.)
+    let audit_db = paths::audit_db(runtime_dir);
+    let storage = Storage::open(&audit_db)
+        .with_context(|| format!("open audit db {audit_db:?} for fix outcome"))?;
+
+    // Apply the patch. On failure, audit DENY, clean up the rollback
+    // tag, and propagate.
     if let Err(e) = apply::apply_patch(repo_dir, diff) {
+        audit::record(
+            &storage,
+            finding_id,
+            escalated_tier,
+            AuditDecision::Deny,
+            "apply failed",
+            json!({
+                "phase": "apply",
+                "files": file_count,
+                "rollback_tag": rollback_tag,
+                "error": e.to_string(),
+            }),
+        );
         let _ = apply::delete_rollback_tag(repo_dir, &rollback_tag);
         return Err(e);
     }
 
-    // Post-apply verification (FR-33). On failure, auto-rollback to the
-    // tag, then propagate the verify error so the user sees what broke.
+    // Post-apply verification (FR-33). On failure, audit auto-rollback
+    // and reset the working tree.
     let verify_command = opts
         .verify_command
         .as_deref()
         .unwrap_or(verify::DEFAULT_VERIFY_COMMAND);
     if let Err(verify_err) = verify::verify_with_command(repo_dir, verify_command) {
         if let Err(rollback_err) = verify::rollback_to_tag(repo_dir, &rollback_tag) {
-            // Both failed — the working tree is in an unknown state.
-            // Surface BOTH errors so the user knows manual intervention is needed.
+            audit::record(
+                &storage,
+                finding_id,
+                escalated_tier,
+                AuditDecision::Deny,
+                "verify+rollback compound failure",
+                json!({
+                    "phase": "compound",
+                    "verify_err": verify_err.to_string(),
+                    "rollback_err": rollback_err.to_string(),
+                    "rollback_tag": rollback_tag,
+                }),
+            );
             bail!(
                 "verify failed AND auto-rollback failed; manual intervention required: \
                  verify={verify_err}; rollback={rollback_err}"
             );
         }
+        audit::record(
+            &storage,
+            finding_id,
+            escalated_tier,
+            AuditDecision::Deny,
+            "auto-rollback after verify failure",
+            json!({
+                "phase": "auto-rollback",
+                "files": file_count,
+                "rollback_tag": rollback_tag,
+                "verify_err": verify_err.to_string(),
+            }),
+        );
         return Err(verify_err.context("auto-rolled back to pre-apply state"));
     }
 
-    bail!(
-        "fix audit write queued in MVP-PROGRESS.md task 2.10 \
-         (finding={finding_id} files={file_count} \
-         tier={tier} rollback_tag={rollback_tag})",
+    audit::record(
+        &storage,
+        finding_id,
+        escalated_tier,
+        AuditDecision::Allow,
+        "fix applied",
+        json!({
+            "phase": "applied",
+            "files": file_count,
+            "rollback_tag": rollback_tag,
+        }),
+    );
+    println!(
+        "fix applied (finding={finding_id}, files={file_count}, \
+         tier={tier}, rollback_tag={rollback_tag})",
         tier = escalated_tier.as_wire_str(),
-    )
+    );
+    Ok(())
 }
 
 /// The pieces of the most recent decision-log row gates need: the
@@ -330,11 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn run_with_diff_high_confidence_non_interactive_advances_past_verify() {
+    fn run_high_confidence_non_interactive_returns_ok_and_writes_allow_audit() {
         let runtime = tempdir().unwrap();
         let repo = init_repo();
         seed_diagnose_row(runtime.path(), "fix-me", true, 0.85);
-        let err = run_in(
+        run_in(
             runtime.path(),
             repo.path(),
             "fix-me",
@@ -344,17 +401,22 @@ mod tests {
                 ..Default::default()
             },
         )
-        .unwrap_err();
-        // Gates 1-5 + apply + verify all pass; we hit the audit-write bail.
-        let msg = err.to_string();
-        assert!(
-            msg.contains("queued") && msg.contains("2.10"),
-            "should reach the audit-write bail: {msg}"
-        );
-        assert!(
-            msg.contains("rollback_tag=aotf/rollback/fix-me"),
-            "bail must echo the rollback tag: {msg}"
-        );
+        .expect("end-to-end fix run should succeed");
+
+        // Working tree got the patch.
+        let body = std::fs::read_to_string(repo.path().join("src/x.rs")).unwrap();
+        assert_eq!(body, "b\n", "patch should have been applied");
+
+        // Audit log has one ALLOW row with the fix prefix.
+        let s = aotf_storage::Storage::open_read_only(paths::audit_db(runtime.path())).unwrap();
+        let rows = s.list(None).unwrap();
+        let fix_rows: Vec<_> = rows
+            .iter()
+            .filter(|e| e.reason.starts_with("fix:"))
+            .collect();
+        assert_eq!(fix_rows.len(), 1, "exactly one fix outcome audited");
+        assert_eq!(fix_rows[0].decision, AuditDecision::Allow);
+        assert!(fix_rows[0].reason.contains("applied"));
     }
 
     #[test]
@@ -388,7 +450,7 @@ mod tests {
         let runtime = tempdir().unwrap();
         let repo = init_repo();
         seed_diagnose_row(runtime.path(), "low-conf", true, 0.0);
-        let err = run_in(
+        run_in(
             runtime.path(),
             repo.path(),
             "low-conf",
@@ -399,12 +461,7 @@ mod tests {
                 ..Default::default()
             },
         )
-        .unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("queued") && msg.contains("2.10"),
-            "override must let gate 2 pass even at confidence=0.0: {msg}"
-        );
+        .expect("override must let the run reach Ok");
     }
 
     #[test]
@@ -437,6 +494,17 @@ mod tests {
         // FR-33: working tree restored to pre-apply state.
         let body = std::fs::read_to_string(repo.path().join("src/x.rs")).unwrap();
         assert_eq!(body, "a\n", "auto-rollback must restore src/x.rs to `a`");
+
+        // FR-66 audit: one DENY row with reason mentioning auto-rollback.
+        let s = aotf_storage::Storage::open_read_only(paths::audit_db(runtime.path())).unwrap();
+        let rows = s.list(None).unwrap();
+        let fix_rows: Vec<_> = rows
+            .iter()
+            .filter(|e| e.reason.starts_with("fix:"))
+            .collect();
+        assert_eq!(fix_rows.len(), 1);
+        assert_eq!(fix_rows[0].decision, AuditDecision::Deny);
+        assert!(fix_rows[0].reason.contains("auto-rollback"));
     }
 
     #[test]
@@ -518,5 +586,16 @@ mod tests {
             !tag_check.status.success(),
             "rollback tag must be cleaned up after apply failure"
         );
+
+        // FR-66 audit: one DENY row with reason mentioning apply failure.
+        let s = aotf_storage::Storage::open_read_only(paths::audit_db(runtime.path())).unwrap();
+        let rows = s.list(None).unwrap();
+        let fix_rows: Vec<_> = rows
+            .iter()
+            .filter(|e| e.reason.starts_with("fix:"))
+            .collect();
+        assert_eq!(fix_rows.len(), 1, "exactly one fix DENY row");
+        assert_eq!(fix_rows[0].decision, AuditDecision::Deny);
+        assert!(fix_rows[0].reason.contains("apply failed"));
     }
 }
