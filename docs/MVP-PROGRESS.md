@@ -50,7 +50,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 - [x] **1.8** `aotf-cli/src/commands/diagnose.rs`: `aotf diagnose <finding-id>` invokes diagnose() against an existing finding; prints structured output (FR-19).
 - [x] **1.9** `aotf-cli/src/commands/decisions.rs`: `aotf decisions [--since <duration>]` queries decision-log entries via `audit.list` IPC (FR-21). *(Implementation: reads audit DB read-only directly, mirroring `aotf audit ls`. Routing through IPC deferred to when the daemon owns FR-68 PII filtering — both commands move together at that point.)*
 - [x] **1.10** Unit tests: confidence formula edge cases (0/0/0, 1/1/0, NaN guard), schema rejection, subprocess timeout. *(Schema-rejection + timeout already covered by tests in `claude_code.rs` from task 1.5; cross-referenced from `confidence.rs` test module.)*
-- [ ] **1.11** Integration test in `crates/aotfd/tests/`: end-to-end Finding → MockDriver diagnose → Decision audit entry visible via `audit.list`.
+- [x] **1.11** Integration test in `crates/aotfd/tests/`: end-to-end Finding → MockDriver diagnose → Decision audit entry visible via `audit.list`.
 
 ## Phase 2 — Five-gate fix engine (FR-23–27, FR-29, FR-33)
 
