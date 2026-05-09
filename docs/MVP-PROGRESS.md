@@ -63,7 +63,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 - [x] **2.7** Apply patch: `git apply` the suggested_diff; on apply failure → audit entry, no rollback tag pollution.
 - [x] **2.8** Post-apply verification: re-run `cargo build && cargo test`; on failure → automatic `git reset --hard aotf/rollback/<finding-id>` and audit `auto-rollback` entry (FR-33). *(The audit `auto-rollback` entry write lands in task 2.10; the rollback mechanics + verify driver are wired here.)*
 - [x] **2.9** `aotf-cli/src/commands/rollback.rs`: `aotf rollback <finding-id>` performs `git reset --hard` to the rollback tag regardless of merge state (FR-29).
-- [ ] **2.10** Audit-log writes for every gate decision (allow/deny/auto-rollback) with the new fields populated for IRREVERSIBLE attempts.
+- [x] **2.10** Audit-log writes for every gate decision (allow/deny/auto-rollback) with the new fields populated for IRREVERSIBLE attempts. *(FR-66 fields stay `None` because no IRREVERSIBLE attempt currently reaches the fix engine — gatekeeper denies first; FR-106 will wire consent-token populating.)*
 - [ ] **2.11** Integration test: low-confidence finding → gate 2 denies; assert audit entry, assert no git tag created.
 - [ ] **2.12** Integration test: high-confidence single-file fix → applies → tests pass → tag retained, audit entry `apply-success`.
 - [ ] **2.13** Integration test: high-confidence single-file fix that breaks tests → auto-rollback → `git rev-parse HEAD` matches pre-apply HEAD; audit entry `auto-rollback`.
