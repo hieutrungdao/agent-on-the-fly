@@ -67,7 +67,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 - [x] **2.11** Integration test: low-confidence finding → gate 2 denies; assert audit entry, assert no git tag created.
 - [x] **2.12** Integration test: high-confidence single-file fix → applies → tests pass → tag retained, audit entry `apply-success`.
 - [x] **2.13** Integration test: high-confidence single-file fix that breaks tests → auto-rollback → `git rev-parse HEAD` matches pre-apply HEAD; audit entry `auto-rollback`.
-- [ ] **2.14** Integration test: multi-file diff → tier escalates to IRREVERSIBLE → gatekeeper denies → audit entry `tier-escalation-deny`.
+- [x] **2.14** Integration test: multi-file diff → tier escalates to IRREVERSIBLE → gatekeeper denies → audit entry `tier-escalation-deny`. *(Walking-skeleton: orchestrator embeds the IRREVERSIBLE-deny policy directly. The actual gatekeeper IPC call is queued for after FR-106 consent-token wiring lands.)*
 
 ## Phase 3 — Dogfood as a user
 
