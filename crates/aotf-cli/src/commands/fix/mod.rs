@@ -131,6 +131,27 @@ pub fn run_in(
     })?;
     let escalated_tier = gates::tier_for_blast_radius(file_count);
 
+    // Walking-skeleton tier-escalation enforcement (FR-25 + FR-105).
+    // The actual gatekeeper IPC call belongs in a follow-up that wires
+    // gate.evaluate from inside `aotf fix`; until then the orchestrator
+    // mirrors the gatekeeper's IRREVERSIBLE policy directly so the
+    // multi-file path actually does deny rather than silently apply.
+    if escalated_tier == ActionTier::ExecuteIrreversible {
+        let err = anyhow!(
+            "tier-escalation-deny: multi-file fix ({file_count} files) escalates to \
+             EXECUTE_IRREVERSIBLE; walking-skeleton policy denies (FR-106 consent token \
+             will unlock this path)"
+        );
+        audit::record_gate_failure(
+            &storage,
+            finding_id,
+            escalated_tier,
+            "tier-escalation-deny",
+            &err,
+        );
+        return Err(err);
+    }
+
     let rollback_tag = gates::gate_rollback_ref(repo_dir, finding_id).inspect_err(|e| {
         audit::record_gate_failure(
             &storage,
@@ -634,6 +655,95 @@ mod tests {
         assert!(
             msg.contains("--non-interactive"),
             "gate 1 should ask for --non-interactive: {msg}"
+        );
+    }
+
+    #[test]
+    fn run_denies_multi_file_with_tier_escalation_audit() {
+        // Task 2.14: multi-file diff with --override-blast-radius lets
+        // gate 3 pass; tier escalates to EXECUTE_IRREVERSIBLE which the
+        // walking-skeleton policy denies. Asserts:
+        //   - run_in returns Err with a tier-escalation message
+        //   - one DENY audit row tagged with tier=EXECUTE_IRREVERSIBLE
+        //   - no rollback tag is created (gate 4 never ran)
+        let runtime = tempdir().unwrap();
+        let repo = init_repo();
+
+        // Seed a 2-file git-diff so count_files_in_diff returns 2.
+        let multi_file_diff = "diff --git a/src/x.rs b/src/x.rs\n\
+             --- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+b\n\
+             diff --git a/src/y.rs b/src/y.rs\n\
+             new file mode 100644\n--- /dev/null\n+++ b/src/y.rs\n@@ -0,0 +1 @@\n+c\n";
+        let storage = Storage::open(paths::audit_db(runtime.path())).unwrap();
+        storage
+            .append(NewAuditEntry {
+                finding_id: "multi".into(),
+                tier: ActionTier::Draft,
+                decision: AuditDecision::Allow,
+                reason: "diagnose: multi-file".into(),
+                created_micros: 1,
+                payload: json!({
+                    "diagnosis": {
+                        "file": "src/x.rs",
+                        "line": 1,
+                        "summary": "multi-file fix",
+                        "suggestedDiff": multi_file_diff,
+                        "reasoning": "two files",
+                    },
+                    "confidence": 0.95,
+                }),
+                approver: None,
+                approver_reason: None,
+                consent_token_id: None,
+                assertion_hash: None,
+            })
+            .unwrap();
+        drop(storage);
+
+        let err = run_in(
+            runtime.path(),
+            repo.path(),
+            "multi",
+            FixOptions {
+                non_interactive: true,
+                override_blast_radius: true,
+                verify_command: Some("true".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(
+            msg.contains("EXECUTE_IRREVERSIBLE") && msg.contains("tier-escalation-deny"),
+            "must surface tier escalation: {msg}"
+        );
+
+        // Audit: one DENY row, tier=ExecuteIrreversible, reason names the deny.
+        let s = aotf_storage::Storage::open_read_only(paths::audit_db(runtime.path())).unwrap();
+        let rows = s.list(None).unwrap();
+        let fix_rows: Vec<_> = rows
+            .iter()
+            .filter(|e| e.reason.starts_with("fix:"))
+            .collect();
+        assert_eq!(fix_rows.len(), 1, "exactly one fix DENY row");
+        assert_eq!(fix_rows[0].tier, ActionTier::ExecuteIrreversible);
+        assert_eq!(fix_rows[0].decision, AuditDecision::Deny);
+        assert!(
+            fix_rows[0].reason.contains("tier-escalation-deny"),
+            "reason must name the deny: {:?}",
+            fix_rows[0].reason
+        );
+
+        // No rollback tag — gate 4 never ran.
+        let tag_check = StdCommand::new("git")
+            .args(["rev-parse", "--verify", "--quiet", "aotf/rollback/multi"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(
+            !tag_check.status.success(),
+            "no rollback tag for tier-escalated IRREVERSIBLE deny"
         );
     }
 
