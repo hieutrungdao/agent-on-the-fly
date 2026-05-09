@@ -75,11 +75,9 @@ scenario_a() {
   git init -q .
   "$AOTF" init >/dev/null
 
-  [[ -f "$TMPDIR_PATH/.aotf/config.toml" ]] || fail "config.toml not created"
-  [[ -d "$TMPDIR_PATH/.aotf-watch" ]]        || fail ".aotf-watch dir not created"
-  # The pre-push hook is wired in Phase 0 task 0.7. Until that lands the
-  # check below should be skipped — uncomment once 0.7 is `[x]`.
-  # [[ -x "$TMPDIR_PATH/.git/hooks/pre-push" ]] || fail "pre-push hook missing"
+  [[ -f "$TMPDIR_PATH/.aotf/config.toml" ]]    || fail "config.toml not created"
+  [[ -d "$TMPDIR_PATH/.aotf-watch" ]]          || fail ".aotf-watch dir not created"
+  [[ -x "$TMPDIR_PATH/.git/hooks/pre-push" ]]  || fail "pre-push hook missing"
 
   log "Scenario A: PASS"
 }

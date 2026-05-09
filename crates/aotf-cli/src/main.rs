@@ -45,6 +45,14 @@ enum Command {
         #[command(subcommand)]
         command: AuditCommand,
     },
+    /// Diagnose a finding or run pre-push risk assessment (stub in v0.0.2-alpha).
+    Diagnose {
+        /// Run as a git pre-push hook entry point. Mutually exclusive with `finding_id`.
+        #[arg(long)]
+        pre_push: bool,
+        /// Finding id to diagnose. Required when `--pre-push` is absent.
+        finding_id: Option<String>,
+    },
     /// Check toolchain prerequisites and runtime paths.
     Doctor,
 }
@@ -87,6 +95,10 @@ fn main() -> Result<()> {
         Command::Audit {
             command: AuditCommand::Ls { limit, since },
         } => commands::audit::ls(&runtime, limit, since),
+        Command::Diagnose {
+            pre_push,
+            finding_id,
+        } => commands::diagnose::run(&runtime, pre_push, finding_id),
         Command::Doctor => commands::doctor::run(&runtime),
     }
 }
