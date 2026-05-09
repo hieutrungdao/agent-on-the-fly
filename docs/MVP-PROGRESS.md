@@ -76,7 +76,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 - [x] **3.3** Scenario B: seed a tiny Rust project with an obvious bug (e.g. `let x: i32 = "string"`); start `aotfd`; trigger build; assert a Finding is emitted; assert `aotf diagnose <id>` returns a non-empty `DiagnosisOutput` (using `MockDriver` via `AOTF_BACKEND=mock` env).
 - [x] **3.4** Scenario C: `aotf fix <id> --yes` against a low-confidence diagnosis → assert exit 1 with "confidence floor" message and `aotf audit ls` shows `DENY`.
 - [x] **3.5** Scenario D: bump mock driver to high confidence + single-file diff; `aotf fix <id> --yes` → assert tag exists, patch applied, `cargo test` passes in seeded project, audit shows `ALLOW`.
-- [ ] **3.6** Scenario E: same as D but mock returns a diff that breaks tests → assert auto-rollback, `git status` clean, HEAD unchanged, audit shows `auto-rollback`.
+- [x] **3.6** Scenario E: same as D but mock returns a diff that breaks tests → assert auto-rollback, `git status` clean, HEAD unchanged, audit shows `auto-rollback`.
 - [ ] **3.7** Scenario F: `aotf rollback <id>` after Scenario D → assert HEAD reset to tag, audit entry written.
 - [ ] **3.8** Scenario G: multi-file diff → assert IRREVERSIBLE tier escalation denied at gatekeeper, audit shows `tier-escalation-deny`.
 - [ ] **3.9** Update `README.md` Quickstart to mirror Scenarios A–B (the friendliest path).
