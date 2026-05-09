@@ -59,6 +59,17 @@ Turns AOTF from "infrastructure that audits file events" into
   round-trip fixture, `DedupCache` (BTreeMap-backed, lazy eviction) and
   `RateLimiter` (token-bucket) primitives added to `aotfd` with no callers
   yet — Phases 2 & 3 will wire them in.
+- **Slice B Phase 1 — Docker container log watcher (FR-09 completion):**
+  `bollard` 0.21 added behind a default-on `docker` feature;
+  `DockerWatcherSource` follows stdout/stderr from `/var/run/docker.sock`,
+  filters by error-prefix table, and emits one `Finding` per matching line.
+  Daemon takes repeated `--watch-docker-container <id>` flags (also
+  surfaced via `aotf watch`); each spawns an isolated tokio task whose
+  `WatcherHandle` aborts on drop. Findings channel is now bounded
+  (`sync_channel(100)`); on `Full` watchers drop with a `tracing::warn!`
+  carrying a running `dropped_count`. New `docker-it` feature gates a
+  real-Docker integration test (busybox-based) measured at 2.91s
+  end-to-end — well under the FR-09 5s SLA.
 
 ## v0.0.2-alpha.1 — Walking Skeleton (2026-05-08)
 
