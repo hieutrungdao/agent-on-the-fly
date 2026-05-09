@@ -30,7 +30,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 
 ## Phase 0 — Foundation hardening
 
-- [ ] **0.1** Add `deny.toml` + `cargo-deny check` step in `.github/workflows/ci.yml` (advisories, licenses, sources, bans).
+- [x] **0.1** Add `deny.toml` + `cargo-deny check` step in `.github/workflows/ci.yml` (advisories, licenses, sources, bans).
 - [ ] **0.2** FR-105 AC.1 integration test in `crates/aotf-gatekeeper/tests/`: a plugin attempting an IRREVERSIBLE method without a prior gate ALLOW must be rejected; assert audit entry has `decision=DENY`.
 - [ ] **0.3** FR-105 AC.2 mutation-style test: flip the allow/deny return in `gate.rs` via a `#[cfg(test)] feature = "mutation"` shim; ≥1 integration test must fail under the mutation.
 - [ ] **0.4** FR-105 AC.5 completeness test: assert every JSON-RPC method constant in `aotf-ipc-protocol::methods` has an entry in `tier_map`.
