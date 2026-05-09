@@ -31,8 +31,14 @@ const MIGRATION_0001: &str = include_str!("migrations/0001_init.sql");
 /// `PRAGMA user_version` gate in [`migrate`].
 const MIGRATION_0002: &str = include_str!("migrations/0002_audit_consent_fields.sql");
 
+/// Slice B: drop the `decision` CHECK constraint so new variants
+/// (SUPPRESSED, RATE_LIMITED) can land without per-variant migrations.
+/// Decision validity is enforced at the Rust layer by
+/// [`audit::AuditDecision::from_wire_str`].
+const MIGRATION_0003: &str = include_str!("migrations/0003_audit_decision_open.sql");
+
 /// Latest schema version this binary expects.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -122,6 +128,9 @@ fn migrate(conn: &Connection) -> Result<(), StorageError> {
         }
         if v < 2 {
             conn.execute_batch(MIGRATION_0002)?;
+        }
+        if v < 3 {
+            conn.execute_batch(MIGRATION_0003)?;
         }
         // Stamp the user_version *after* every step succeeded; on partial
         // failure we roll back and leave the prior value so the next

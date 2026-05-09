@@ -35,10 +35,7 @@ pub fn ls(runtime_dir: &Path, limit: usize, since: Option<u64>) -> Result<()> {
         "id", "tier", "verd.", "finding"
     );
     for e in &entries {
-        let verdict = match e.decision {
-            aotf_storage::AuditDecision::Allow => "ALLOW",
-            aotf_storage::AuditDecision::Deny => "DENY",
-        };
+        let verdict = e.decision.as_wire_str();
         let finding = if e.finding_id.len() > 24 {
             format!("{}…", &e.finding_id[..23])
         } else {

@@ -20,9 +20,10 @@ use std::time::{Duration, Instant};
 const FINDINGS_CHANNEL_CAPACITY: usize = 100;
 
 use anyhow::{Context, Result, bail};
-use aotf_core_types::{ActionTier, Finding};
+use aotf_core_types::{ActionTier, Finding, now_micros};
 use aotf_ipc_protocol::{JsonRpcRequest, methods};
-use aotf_storage::Storage;
+use aotf_storage::{AuditDecision, NewAuditEntry, Storage};
+use aotfd::dedup::{DedupCache, should_dispatch};
 use aotfd::diagnose_dispatch::{DriverChoice, dispatch_diagnose};
 use clap::Parser;
 use serde_json::json;
@@ -225,7 +226,29 @@ async fn drain_findings(
         }
     });
 
+    // FR-10 dedup gate: 90s window suppresses repeat (source, summary)
+    // findings within the window. Phase 2.3 makes the window configurable.
+    let mut dedup = DedupCache::new(Duration::from_secs(90));
+
     while let Some(finding) = async_rx.recv().await {
+        if !should_dispatch(&finding, &mut dedup, Instant::now()) {
+            // Suppressed — record one audit entry, skip both diagnose and
+            // gate.evaluate. The Finding's payload is preserved so an
+            // operator can later see what was deduped.
+            let entry = NewAuditEntry::new(
+                finding.id.0.clone(),
+                finding.tier,
+                AuditDecision::Suppressed,
+                "dedup-window-90s",
+                now_micros(),
+                finding.payload.clone(),
+            );
+            if let Err(e) = storage.append(entry) {
+                tracing::warn!(error = %e, finding = %finding.id, "audit append (suppressed) failed");
+            }
+            continue;
+        }
+
         // Diagnose runs in parallel with the gate call so a slow backend
         // never blocks the audit trail (FR-63 timeout fallback is enforced
         // inside dispatch_diagnose; this caller never awaits it).

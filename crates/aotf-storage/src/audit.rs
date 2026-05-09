@@ -12,12 +12,19 @@ use aotf_core_types::ActionTier;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-/// Allow or deny verdict recorded in the audit log.
+/// Verdict recorded in the audit log. Beyond the basic ALLOW / DENY pair,
+/// `Suppressed` (FR-10 dedup) and `RateLimited` (FR-11) record findings
+/// that never reached the diagnose path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AuditDecision {
     Allow,
     Deny,
+    /// Suppressed by the dedup gate (FR-10) — same `(source, summary)` was
+    /// seen recently within the configured window.
+    Suppressed,
+    /// Dropped by the per-source rate limiter (FR-11) — bucket empty.
+    RateLimited,
 }
 
 impl AuditDecision {
@@ -25,6 +32,8 @@ impl AuditDecision {
         match self {
             Self::Allow => "ALLOW",
             Self::Deny => "DENY",
+            Self::Suppressed => "SUPPRESSED",
+            Self::RateLimited => "RATE_LIMITED",
         }
     }
 
@@ -32,6 +41,8 @@ impl AuditDecision {
         match s {
             "ALLOW" => Ok(Self::Allow),
             "DENY" => Ok(Self::Deny),
+            "SUPPRESSED" => Ok(Self::Suppressed),
+            "RATE_LIMITED" => Ok(Self::RateLimited),
             other => Err(StorageError::CorruptedRow(format!(
                 "unknown decision: {other}"
             ))),
