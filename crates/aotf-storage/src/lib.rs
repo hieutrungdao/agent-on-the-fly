@@ -105,17 +105,35 @@ impl Storage {
 /// fresh DB starts at 0 and ends at [`SCHEMA_VERSION`]. Existing v1 DBs
 /// (created before user_version was tracked) re-run 0001 idempotently
 /// (`CREATE TABLE IF NOT EXISTS`) and then receive 0002.
+///
+/// Wrapped in `BEGIN IMMEDIATE` so two processes opening the same DB
+/// concurrently (e.g. aotfd's diagnose-dispatch handle + the
+/// aotf-gatekeeper child's handle) serialize on the migration: the
+/// second waits for the first's COMMIT, re-reads `user_version`, and
+/// skips already-applied steps. Without this, both would read v=0 and
+/// both would attempt `ALTER TABLE ADD COLUMN approver`, with the
+/// second failing as "duplicate column name".
 fn migrate(conn: &Connection) -> Result<(), StorageError> {
-    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if v < 1 {
-        conn.execute_batch(MIGRATION_0001)?;
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let result = (|| -> Result<(), StorageError> {
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if v < 1 {
+            conn.execute_batch(MIGRATION_0001)?;
+        }
+        if v < 2 {
+            conn.execute_batch(MIGRATION_0002)?;
+        }
+        // Stamp the user_version *after* every step succeeded; on partial
+        // failure we roll back and leave the prior value so the next
+        // open retries.
+        conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return result;
     }
-    if v < 2 {
-        conn.execute_batch(MIGRATION_0002)?;
-    }
-    // Stamp the user_version *after* every step succeeded; on partial
-    // failure we leave the prior value so the next open retries.
-    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+    conn.execute_batch("COMMIT;")?;
     Ok(())
 }
 
