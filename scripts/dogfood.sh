@@ -387,7 +387,56 @@ scenario_f() {
 
   log "Scenario F: PASS"
 }
-scenario_g() { log "Scenario G: PENDING (Phase 3 task 3.8)"; }
+scenario_g() {
+  log "Scenario G: aotf fix multi-file → tier escalation deny"
+  cd "$TMPDIR_PATH"
+
+  # Multi-file git-diff (two new files). count_files_in_diff returns 2,
+  # which makes tier_for_blast_radius escalate REVERSIBLE → IRREVERSIBLE.
+  local finding_id_g="019e0f00-0000-7000-8000-f00000000fff"
+  local payload_g
+  payload_g="$(cat <<'JSON'
+{"diagnosis":{"file":"src/feature_g_one.rs","line":1,"summary":"multi-file seed","suggestedDiff":"diff --git a/src/feature_g_one.rs b/src/feature_g_one.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/feature_g_one.rs\n@@ -0,0 +1 @@\n+one\ndiff --git a/src/feature_g_two.rs b/src/feature_g_two.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/feature_g_two.rs\n@@ -0,0 +1 @@\n+two\n","reasoning":"two files"},"confidence":0.95}
+JSON
+)"
+  sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+    "INSERT INTO audit_entry(finding_id, tier, decision, reason, created_micros, payload_json) \
+     VALUES('$finding_id_g', 'DRAFT', 'ALLOW', 'diagnose: multi-file seed', 400, '$payload_g')"
+
+  # Run aotf fix --yes --override-blast-radius. Gate 3 passes (override),
+  # tier escalates to EXECUTE_IRREVERSIBLE, orchestrator denies before
+  # gate 4 ever creates a rollback tag.
+  set +e
+  local output
+  output="$("$AOTF" fix "$finding_id_g" --yes --override-blast-radius 2>&1)"
+  local exit_code=$?
+  set -e
+
+  [[ "$exit_code" -ne 0 ]] \
+    || fail "expected non-zero exit (output: $output)"
+  printf '%s\n' "$output" | grep -q "tier-escalation-deny" \
+    || fail "missing 'tier-escalation-deny' in output: $output"
+  printf '%s\n' "$output" | grep -q "EXECUTE_IRREVERSIBLE" \
+    || fail "missing tier name in output: $output"
+
+  # Audit log: one fix DENY row tagged with tier=EXECUTE_IRREVERSIBLE.
+  local deny_count
+  deny_count="$(sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+    "SELECT COUNT(*) FROM audit_entry \
+     WHERE reason LIKE 'fix:%tier-escalation-deny%' \
+       AND decision='DENY' \
+       AND tier='EXECUTE_IRREVERSIBLE' \
+       AND finding_id='$finding_id_g'")"
+  [[ "$deny_count" == "1" ]] \
+    || fail "expected 1 IRREVERSIBLE DENY row for $finding_id_g, got $deny_count"
+
+  # No rollback tag — gate 4 never ran.
+  if git rev-parse --verify --quiet "aotf/rollback/$finding_id_g" >/dev/null 2>&1; then
+    fail "rollback tag must NOT exist for tier-escalated deny"
+  fi
+
+  log "Scenario G: PASS"
+}
 
 # ---------------------------------------------------------------------------
 # Run every scenario in order. Bail on first failure.
