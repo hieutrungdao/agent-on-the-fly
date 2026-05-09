@@ -60,7 +60,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 - [x] **2.4** Gate 3 — blast radius: parse the diff; count distinct files; default cap = 1; multi-file requires `--override-blast-radius`; multi-file path also escalates the gatekeeper-tier from `EXECUTE_REVERSIBLE` to `EXECUTE_IRREVERSIBLE` (which the walking-skeleton policy denies — correct behavior for the wedge) (FR-25).
 - [x] **2.5** Gate 4 — rollback ref: `git tag aotf/rollback/<finding-id>` at HEAD before applying any patch (FR-26). Cleaned up on success in Phase 4.
 - [x] **2.6** Gate 5 — per-repo mutex: file lock at `.aotf/lock` via `fs2::FileExt::try_lock_exclusive`; second concurrent `aotf fix` must exit non-zero with "another fix in progress" (FR-27).
-- [ ] **2.7** Apply patch: `git apply` the suggested_diff; on apply failure → audit entry, no rollback tag pollution.
+- [x] **2.7** Apply patch: `git apply` the suggested_diff; on apply failure → audit entry, no rollback tag pollution.
 - [ ] **2.8** Post-apply verification: re-run `cargo build && cargo test`; on failure → automatic `git reset --hard aotf/rollback/<finding-id>` and audit `auto-rollback` entry (FR-33).
 - [ ] **2.9** `aotf-cli/src/commands/rollback.rs`: `aotf rollback <finding-id>` performs `git reset --hard` to the rollback tag regardless of merge state (FR-29).
 - [ ] **2.10** Audit-log writes for every gate decision (allow/deny/auto-rollback) with the new fields populated for IRREVERSIBLE attempts.
