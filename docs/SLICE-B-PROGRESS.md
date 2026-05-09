@@ -57,7 +57,7 @@ Promise: `<promise>REAL_INPUT_SHIPPING</promise>`.
 
 ## Phase 2 — Deduplication (FR-10)
 
-- [ ] **2.1** Add a dedup gate function `aotfd::dedup::should_dispatch(finding, cache, clock) -> bool` that hashes `(source, summary)` (NOT id, NOT created_at), checks cache, returns `false` if a key was seen within window. Pure function + unit tests.
+- [x] **2.1** Add a dedup gate function `aotfd::dedup::should_dispatch(finding, cache, clock) -> bool` that hashes `(source, summary)` (NOT id, NOT created_at), checks cache, returns `false` if a key was seen within window. Pure function + unit tests. *(`clock` interpreted as `at: Instant` for consistency with `DedupCache::check_and_insert`. Hashing via `std::hash::DefaultHasher` (in-memory; no persistence so SipHash is fine). 3 new tests cover fresh-then-suppress, distinct summaries, source-distinguishes-same-summary.)*
 - [ ] **2.2** Wire into `crates/aotfd/src/main.rs::drain_findings` (around line 200) — before `dispatch_diagnose`, call dedup gate; if suppressed, write a single `NewAuditEntry { decision: Suppressed, reason: "dedup-window-90s" }` and skip diagnose. New `AuditDecision::Suppressed` variant in `crates/aotf-storage/src/audit.rs`. Migration `0003_audit_decision_suppressed.sql` if the decision column is constrained.
 - [ ] **2.3** Make window configurable via `~/.aotf/config.toml` `[dedup] window_secs = 90`; default 90 if absent. Plumb through `aotfd::config`.
 - [ ] **2.4** Integration test in `crates/aotfd/tests/dedup_integration.rs`: emit two identical Findings within window → second is suppressed → audit shows one `Allow` + one `Suppressed`. Emit two identical 91s apart → both `Allow`.

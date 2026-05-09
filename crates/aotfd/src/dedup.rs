@@ -13,7 +13,10 @@
 //! bounded by the burst-rate × window product.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
+
+use aotf_core_types::Finding;
 
 /// Whether a key was suppressed by the dedup cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +90,25 @@ impl DedupCache {
     }
 }
 
+/// Dedup gate: hash `(source, summary)` of `finding`, ask the `cache`
+/// whether that key was seen within its window, and return `true` to
+/// dispatch (fresh) or `false` to suppress.
+///
+/// `id`, `created_at_micros`, `lamport`, and `payload` are deliberately
+/// excluded from the key — two `Findings` describing "the same problem"
+/// must collapse even if they carry different ids and timestamps.
+pub fn should_dispatch(finding: &Finding, cache: &mut DedupCache, at: Instant) -> bool {
+    let key = finding_dedup_key(finding);
+    matches!(cache.check_and_insert(key, at), DedupVerdict::Fresh)
+}
+
+fn finding_dedup_key(finding: &Finding) -> u64 {
+    let mut h = DefaultHasher::new();
+    finding.source.hash(&mut h);
+    finding.summary.hash(&mut h);
+    h.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +168,55 @@ mod tests {
         let t_after = t0 + Duration::from_secs(11);
         assert_eq!(c.check_and_insert(999, t_after), DedupVerdict::Fresh);
         assert_eq!(c.len(), 1, "all expired entries should be evicted");
+    }
+
+    fn make_finding(source: aotf_core_types::FindingSource, summary: &str) -> Finding {
+        use aotf_core_types::{ActionTier, FindingId};
+        Finding {
+            id: FindingId::new(),
+            tier: ActionTier::Draft,
+            source,
+            summary: summary.to_string(),
+            payload: serde_json::json!({}),
+            created_at_micros: 0,
+            lamport: 0,
+            confidence: 0.0,
+        }
+    }
+
+    #[test]
+    fn should_dispatch_fresh_then_suppress_within_window() {
+        use aotf_core_types::FindingSource;
+        let mut c = cache(60);
+        let t0 = Instant::now();
+        let f1 = make_finding(FindingSource::FileTail, "Error: boom");
+        let f2 = make_finding(FindingSource::FileTail, "Error: boom");
+        // Different ids — but should_dispatch keys on (source, summary).
+        assert_ne!(f1.id.0, f2.id.0);
+        assert!(should_dispatch(&f1, &mut c, t0));
+        assert!(!should_dispatch(&f2, &mut c, t0 + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn should_dispatch_distinct_summaries_are_independent() {
+        use aotf_core_types::FindingSource;
+        let mut c = cache(60);
+        let t0 = Instant::now();
+        let f1 = make_finding(FindingSource::FileTail, "Error: A");
+        let f2 = make_finding(FindingSource::FileTail, "Error: B");
+        assert!(should_dispatch(&f1, &mut c, t0));
+        assert!(should_dispatch(&f2, &mut c, t0));
+    }
+
+    #[test]
+    fn should_dispatch_distinguishes_source_with_same_summary() {
+        use aotf_core_types::FindingSource;
+        let mut c = cache(60);
+        let t0 = Instant::now();
+        let f1 = make_finding(FindingSource::FileTail, "Error: same");
+        let f2 = make_finding(FindingSource::DockerStdout, "Error: same");
+        assert!(should_dispatch(&f1, &mut c, t0));
+        assert!(should_dispatch(&f2, &mut c, t0));
     }
 
     #[test]
