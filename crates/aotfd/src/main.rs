@@ -9,12 +9,15 @@
 //! 4. Serve `daemon.ping` and `audit.list` over a CLI socket.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use aotf_core_types::{ActionTier, Finding};
 use aotf_ipc_protocol::{JsonRpcRequest, methods};
+use aotf_storage::Storage;
+use aotfd::diagnose_dispatch::{DriverChoice, dispatch_diagnose};
 use clap::Parser;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -74,10 +77,30 @@ async fn main() -> Result<()> {
         .with_context(|| format!("watch {:?}", cli.watch_dir))?;
     tracing::info!(dir = %cli.watch_dir.display(), "watching");
 
-    // Drain findings into gate.evaluate calls in a blocking task.
+    // Open the audit DB read-write so the diagnose path can append Decision
+    // rows directly. (The gatekeeper subprocess opens its own handle for
+    // gate.evaluate writes; SQLite WAL handles the concurrent appenders.)
+    let storage =
+        Arc::new(Storage::open(&audit_db).with_context(|| format!("open audit db {audit_db:?}"))?);
+
+    // Pick the AI backend. AOTF_BACKEND=mock for tests/dogfood; else default
+    // ClaudeCodeDriver. Wrapped in Arc so each finding's spawned task gets
+    // its own clone.
+    let driver = Arc::new(DriverChoice::from_env());
+
+    // Drain findings into gate.evaluate calls + diagnose tasks.
     let gate_socket_for_task = gate_socket.clone();
-    let gate_task =
-        tokio::task::spawn(async move { drain_findings(findings_rx, gate_socket_for_task).await });
+    let driver_for_task = Arc::clone(&driver);
+    let storage_for_task = Arc::clone(&storage);
+    let gate_task = tokio::task::spawn(async move {
+        drain_findings(
+            findings_rx,
+            gate_socket_for_task,
+            driver_for_task,
+            storage_for_task,
+        )
+        .await
+    });
 
     // Serve the CLI socket.
     let cli_task = tokio::spawn(aotfd::ipc_server::serve(cli_socket, audit_db));
@@ -154,7 +177,12 @@ async fn wait_for_socket(path: &std::path::Path, timeout: Duration) -> Result<()
     )
 }
 
-async fn drain_findings(rx: Receiver<Finding>, gate_socket: PathBuf) -> Result<()> {
+async fn drain_findings(
+    rx: Receiver<Finding>,
+    gate_socket: PathBuf,
+    driver: Arc<DriverChoice>,
+    storage: Arc<Storage>,
+) -> Result<()> {
     // The receiver is std::sync::mpsc::Receiver, so we recv on a blocking
     // thread to keep the async runtime free.
     let (async_tx, mut async_rx) = tokio::sync::mpsc::unbounded_channel::<Finding>();
@@ -167,6 +195,16 @@ async fn drain_findings(rx: Receiver<Finding>, gate_socket: PathBuf) -> Result<(
     });
 
     while let Some(finding) = async_rx.recv().await {
+        // Diagnose runs in parallel with the gate call so a slow backend
+        // never blocks the audit trail (FR-63 timeout fallback is enforced
+        // inside dispatch_diagnose; this caller never awaits it).
+        let driver_clone = Arc::clone(&driver);
+        let storage_clone = Arc::clone(&storage);
+        let finding_clone = finding.clone();
+        tokio::spawn(async move {
+            dispatch_diagnose(&*driver_clone, &storage_clone, &finding_clone).await;
+        });
+
         if let Err(e) = call_gate_evaluate(&gate_socket, &finding).await {
             tracing::warn!(error = %e, finding = %finding.id, "gate.evaluate failed");
         }

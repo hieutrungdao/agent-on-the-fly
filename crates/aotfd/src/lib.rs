@@ -4,5 +4,6 @@
 //! `aotfd` library surface — re-exported by the binary, also used by
 //! integration tests.
 
+pub mod diagnose_dispatch;
 pub mod ipc_server;
 pub mod watcher;
