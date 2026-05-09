@@ -45,7 +45,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 - [x] **1.3** `DiagnosisOutput` struct: `{ file: PathBuf, line: u32, summary: String, suggested_diff: Option<String>, reasoning: String }`. Round-trip serde test.
 - [x] **1.4** `MockDriver` (lib-only, behind `#[cfg(any(test, feature = "mock"))]`): deterministic outputs keyed by finding hash.
 - [x] **1.5** `ClaudeCodeDriver`: spawn `claude-code --print --output-format json --max-turns 1` as subprocess; pipe Finding as JSON on stdin; parse JSON output. Schema validation on read; malformed → `DiagnoseError::SchemaMismatch` (FR-93 degraded signal).
-- [ ] **1.6** Confidence formula module: `compute_confidence(static_score, test_score, diff_complexity) -> f64` implementing `0.40*static + 0.40*test + 0.20*(1.0 - diff_complexity)` with input clamping to `[0.0, 1.0]` (FR-18). Computed by AOTF only; never read from AI output.
+- [x] **1.6** Confidence formula module: `compute_confidence(static_score, test_score, diff_complexity) -> f64` implementing `0.40*static + 0.40*test + 0.20*(1.0 - diff_complexity)` with input clamping to `[0.0, 1.0]` (FR-18). Computed by AOTF only; never read from AI output.
 - [ ] **1.7** Wire into `aotfd/src/watcher.rs`: on Finding emit, spawn diagnose() in tokio::spawn; on success, append a `Decision` audit entry with confidence; on timeout (default 30s, configurable), fall back to detection-only (FR-63, NFR-R01).
 - [ ] **1.8** `aotf-cli/src/commands/diagnose.rs`: `aotf diagnose <finding-id>` invokes diagnose() against an existing finding; prints structured output (FR-19).
 - [ ] **1.9** `aotf-cli/src/commands/decisions.rs`: `aotf decisions [--since <duration>]` queries decision-log entries via `audit.list` IPC (FR-21).
