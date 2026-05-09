@@ -24,6 +24,7 @@ anyhow = "1"
 thiserror = "1"
 ts-rs = { version = "10", features = ["serde-compat", "serde-json-impl", "uuid-impl"] }
 insta = { version = "1", features = ["json"] }
+fs2 = "0.4"
 tempfile = "3"
 toml = "0.8"
 uuid = { version = "1", features = ["v7", "serde"] }

@@ -14,12 +14,14 @@
 //! - 4 (rollback ref)       → `gate_rollback_ref` (queued, 2.5)
 //! - 5 (per-repo mutex)     → `gate_repo_mutex` (queued, 2.6)
 
+use std::fs::File;
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use aotf_core_types::ActionTier;
 use aotf_diagnose::DiagnosisOutput;
+use fs2::FileExt;
 
 /// Gate 1 — diff preview (FR-23, FR-30, FR-31).
 ///
@@ -142,6 +144,37 @@ pub fn tier_for_blast_radius(file_count: usize) -> ActionTier {
 /// exactly the same string.
 pub fn rollback_tag_name(finding_id: &str) -> String {
     format!("aotf/rollback/{finding_id}")
+}
+
+/// Gate 5 — per-repo mutex (FR-27).
+///
+/// Acquires an exclusive `flock` on `<repo_dir>/.aotf/lock`. The
+/// returned [`File`] is the lock guard; the caller must hold it for the
+/// whole apply/verify span — dropping the file releases the lock.
+///
+/// Why a real OS file lock instead of a marker file: a crashed `aotf
+/// fix` would leave a marker file behind and block every subsequent
+/// run; advisory `flock` releases automatically on process exit even
+/// after SIGKILL.
+pub fn gate_repo_mutex(repo_dir: &Path) -> Result<File> {
+    let aotf_dir = repo_dir.join(".aotf");
+    std::fs::create_dir_all(&aotf_dir)
+        .with_context(|| format!("create {aotf_dir:?} for fix lock"))?;
+    let lock_path = aotf_dir.join("lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("open {lock_path:?} for fix lock"))?;
+    file.try_lock_exclusive().map_err(|_| {
+        anyhow::anyhow!(
+            "another `aotf fix` is in progress in {} (lock at {})",
+            repo_dir.display(),
+            lock_path.display()
+        )
+    })?;
+    Ok(file)
 }
 
 /// Gate 4 — rollback ref (FR-26).
@@ -389,5 +422,42 @@ mod tests {
         let dir = tempdir().unwrap();
         let err = gate_rollback_ref(dir.path(), "no-repo").unwrap_err();
         assert!(err.to_string().contains("git tag"));
+    }
+
+    // ---- gate 5 (per-repo mutex) ----
+
+    #[test]
+    fn first_lock_succeeds_second_attempt_fails_while_held() {
+        let dir = tempdir().unwrap();
+        let _held = gate_repo_mutex(dir.path()).expect("first lock should succeed");
+        let err = gate_repo_mutex(dir.path()).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("another `aotf fix` is in progress"),
+            "second attempt must surface a precise message: {msg}"
+        );
+        // The lock file path must be in the message so users can find it.
+        assert!(msg.contains(".aotf/lock"), "got: {msg}");
+    }
+
+    #[test]
+    fn lock_release_allows_subsequent_acquire() {
+        let dir = tempdir().unwrap();
+        {
+            let _held = gate_repo_mutex(dir.path()).expect("first lock");
+        } // drop releases the lock
+        gate_repo_mutex(dir.path()).expect("re-lock after release should succeed");
+    }
+
+    #[test]
+    fn gate_creates_aotf_dir_if_missing() {
+        let dir = tempdir().unwrap();
+        assert!(!dir.path().join(".aotf").exists());
+        let _held = gate_repo_mutex(dir.path()).unwrap();
+        assert!(dir.path().join(".aotf").is_dir(), ".aotf must be created");
+        assert!(
+            dir.path().join(".aotf/lock").is_file(),
+            "lock file must exist"
+        );
     }
 }

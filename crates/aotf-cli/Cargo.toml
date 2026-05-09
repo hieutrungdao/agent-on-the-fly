@@ -17,6 +17,7 @@ aotf-core-types = { workspace = true }
 aotf-diagnose = { workspace = true, features = ["mock"] }
 aotf-ipc-protocol = { workspace = true }
 aotf-storage = { workspace = true }
+fs2 = { workspace = true }
 tokio = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }

@@ -91,8 +91,14 @@ pub fn run_in(
 
     let rollback_tag = gates::gate_rollback_ref(repo_dir, finding_id)?;
 
+    // Held until run_in returns; dropping the file releases the flock.
+    // Acquire AFTER the rollback tag so a same-finding-id retry can't
+    // race past gate 4's "tag exists" guard while the previous attempt
+    // is mid-apply.
+    let _lock_guard = gates::gate_repo_mutex(repo_dir)?;
+
     bail!(
-        "fix gate 5 + apply + verify queued in MVP-PROGRESS.md tasks 2.6–2.10 \
+        "fix apply + verify queued in MVP-PROGRESS.md tasks 2.7–2.10 \
          (finding={finding_id} files={file_count} \
          tier={tier} rollback_tag={rollback_tag})",
         tier = escalated_tier.as_wire_str(),
@@ -304,7 +310,7 @@ mod tests {
         // Gates 1-4 pass; we hit the "gate 5 + apply queued" bail.
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.6"),
+            msg.contains("queued") && msg.contains("2.7"),
             "should reach the 'queued' bail after gates 1-4: {msg}"
         );
         assert!(
@@ -357,7 +363,7 @@ mod tests {
         .unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.6"),
+            msg.contains("queued") && msg.contains("2.7"),
             "override must let gate 2 pass even at confidence=0.0: {msg}"
         );
     }
