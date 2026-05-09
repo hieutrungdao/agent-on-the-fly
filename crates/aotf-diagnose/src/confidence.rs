@@ -81,4 +81,83 @@ mod tests {
             }
         }
     }
+
+    // ---- task 1.10 explicit edge cases ----
+
+    #[test]
+    fn zero_zero_zero_yields_diff_only_contribution() {
+        // 0.4*0 + 0.4*0 + 0.2*(1-0) = 0.2 — the diff-complexity term still
+        // carries weight even when both static and test are zero.
+        let c = compute_confidence(0.0, 0.0, 0.0);
+        assert!((c - 0.2).abs() < 1e-12, "got {c}");
+    }
+
+    #[test]
+    fn one_one_zero_saturates_at_unity() {
+        // 0.4*1 + 0.4*1 + 0.2*(1-0) = 1.0 — the upper bound is reachable
+        // for static=1, test=1, diff_complexity=0.
+        let c = compute_confidence(1.0, 1.0, 0.0);
+        assert!((c - 1.0).abs() < 1e-12, "got {c}");
+    }
+
+    #[test]
+    fn one_one_one_subtracts_diff_complexity_penalty() {
+        // 0.4 + 0.4 + 0.2*(1-1) = 0.8 — diff-complexity 1.0 zeros out
+        // the diff term but doesn't pull down static/test.
+        let c = compute_confidence(1.0, 1.0, 1.0);
+        assert!((c - 0.8).abs() < 1e-12, "got {c}");
+    }
+
+    #[test]
+    fn zero_zero_one_is_the_floor() {
+        // 0 + 0 + 0.2*(1-1) = 0.0 — minimum-confidence input combination.
+        let c = compute_confidence(0.0, 0.0, 1.0);
+        assert!(c.abs() < 1e-12, "got {c}");
+    }
+
+    #[test]
+    fn nan_inputs_are_clamped_to_zero() {
+        // A producer that emits NaN is buggy, not "very uncertain". Treat
+        // every NaN like 0 so a single misbehaving signal can't blow up
+        // the gate engine downstream.
+        let c1 = compute_confidence(f64::NAN, 0.0, 0.0);
+        // Equivalent to (0, 0, 0) -> 0.2.
+        assert!((c1 - 0.2).abs() < 1e-12, "static NaN: {c1}");
+
+        let c2 = compute_confidence(1.0, f64::NAN, 0.0);
+        // Equivalent to (1, 0, 0) -> 0.4 + 0.2 = 0.6.
+        assert!((c2 - 0.6).abs() < 1e-12, "test NaN: {c2}");
+
+        let c3 = compute_confidence(1.0, 1.0, f64::NAN);
+        // Equivalent to (1, 1, 0) -> 1.0.
+        assert!((c3 - 1.0).abs() < 1e-12, "diff NaN: {c3}");
+
+        let c4 = compute_confidence(f64::NAN, f64::NAN, f64::NAN);
+        // All-NaN equivalent to (0, 0, 0) -> 0.2.
+        assert!((c4 - 0.2).abs() < 1e-12, "all NaN: {c4}");
+    }
+
+    #[test]
+    fn out_of_range_inputs_are_clamped() {
+        // Inputs > 1 clamp down to 1; inputs < 0 clamp up to 0. Negatives
+        // and overshoots both reach the "(1, 1, 0) -> 1.0" extreme.
+        let above = compute_confidence(2.5, 17.0, -3.0);
+        assert!((above - 1.0).abs() < 1e-12, "got {above}");
+
+        // (-x, -y, +z) → (0, 0, 1) → 0.0
+        let below = compute_confidence(-1.0, -2.0, 5.0);
+        assert!(below.abs() < 1e-12, "got {below}");
+    }
+
+    // ---- task 1.10 cross-references ----
+    //
+    // Schema rejection (FR-93) is exercised in
+    //   crates/aotf-diagnose/src/claude_code.rs::tests::malformed_stdout_yields_schema_mismatch
+    //   crates/aotf-diagnose/src/claude_code.rs::tests::missing_required_field_yields_schema_mismatch
+    //
+    // Subprocess timeout (FR-63) is exercised in
+    //   crates/aotf-diagnose/src/claude_code.rs::tests::slow_subprocess_yields_timeout
+    //
+    // Both already pass under the verification gate; task 1.10 explicitly
+    // calls them out as part of its scope.
 }
