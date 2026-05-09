@@ -45,6 +45,15 @@ enum Command {
         #[command(subcommand)]
         command: AuditCommand,
     },
+    /// Query the decision log (diagnose results, FR-21).
+    Decisions {
+        /// Only show decisions newer than this duration (e.g. 30s, 5m, 2h, 1d).
+        #[arg(long)]
+        since: Option<String>,
+        /// Maximum number of entries to print (default: 20).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
     /// Diagnose a finding or run pre-push risk assessment (stub in v0.0.2-alpha).
     Diagnose {
         /// Run as a git pre-push hook entry point. Mutually exclusive with `finding_id`.
@@ -95,6 +104,7 @@ fn main() -> Result<()> {
         Command::Audit {
             command: AuditCommand::Ls { limit, since },
         } => commands::audit::ls(&runtime, limit, since),
+        Command::Decisions { since, limit } => commands::decisions::run(&runtime, since, limit),
         Command::Diagnose {
             pre_push,
             finding_id,
