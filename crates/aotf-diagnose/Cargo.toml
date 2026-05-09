@@ -10,4 +10,8 @@ description = "AOTF AI diagnosis subprocess wrapper (BackendDriver trait + drive
 
 [dependencies]
 aotf-core-types = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
