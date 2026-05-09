@@ -39,7 +39,7 @@ Promise: `<promise>REAL_INPUT_SHIPPING</promise>`.
 
 ## Phase 0 — Foundation: watcher source abstraction & shared primitives
 
-- [ ] **0.1** Define `WatcherSource` trait in `crates/aotfd/src/watcher.rs`: a single method `fn spawn(self, findings_tx: mpsc::Sender<Finding>) -> Result<WatcherHandle>` where `WatcherHandle` carries a kill-switch + join handle. Refactor existing file watcher into `FileWatcherSource` impl. **No behavior change**; existing `integration_watch.rs` test must still pass unchanged.
+- [x] **0.1** Define `WatcherSource` trait in `crates/aotfd/src/watcher.rs`: a single method `fn spawn(self, findings_tx: mpsc::Sender<Finding>) -> Result<WatcherHandle>` where `WatcherHandle` carries a kill-switch + join handle. Refactor existing file watcher into `FileWatcherSource` impl. **No behavior change**; existing `integration_watch.rs` test must still pass unchanged.
 - [ ] **0.2** Extend `FindingSource` enum (`crates/aotf-core-types/src/lib.rs:62`) — `DockerStdout` already exists; add a `container_id: String` payload field convention documented in the rustdoc above the enum. Update wire-format snapshot test.
 - [ ] **0.3** Add `crates/aotfd/src/dedup.rs` skeleton: `struct DedupCache { window: Duration, entries: BTreeMap<u64, Instant> }` with `fn check_and_insert(&mut self, key: u64) -> DedupVerdict::{Fresh, Suppressed}`. No callers yet — pure data structure + unit tests.
 - [ ] **0.4** Add `crates/aotfd/src/rate_limit.rs` skeleton: token-bucket primitive `struct RateLimiter { capacity: u32, refill_per_sec: u32, tokens: f64, last: Instant }` with `fn try_acquire(&mut self) -> bool`. Unit tests for steady-state, burst, and starvation.
