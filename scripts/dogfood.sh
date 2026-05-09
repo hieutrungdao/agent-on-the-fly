@@ -274,7 +274,76 @@ JSON
 
   log "Scenario D: PASS"
 }
-scenario_e() { log "Scenario E: PENDING (Phase 3 task 3.6)"; }
+scenario_e() {
+  log "Scenario E: aotf fix --yes auto-rollback (verify fails)"
+  cd "$TMPDIR_PATH"
+
+  # Replace the empty lib.rs (from D's seed) with a real public function
+  # so the diff has something concrete to break. Commit so HEAD moves
+  # and gate 4 has a fresh anchor for this scenario.
+  echo "pub fn ok() {}" > src/lib.rs
+  git add src/lib.rs >/dev/null
+  git commit -q -m "seed lib.rs for scenario E"
+
+  # Capture pre-apply HEAD — task 3.6 asserts the SHA is unchanged
+  # after auto-rollback, not just the file contents.
+  local pre_apply_head
+  pre_apply_head="$(git rev-parse HEAD)"
+
+  # Seed a diagnose row: high confidence + a diff that *would* apply
+  # cleanly but produces invalid Rust, so `cargo build` fails inside
+  # the verify step.
+  local finding_id_e="019e0e00-0000-7000-8000-e0000000000e"
+  local payload_e
+  payload_e="$(cat <<'JSON'
+{"diagnosis":{"file":"src/lib.rs","line":1,"summary":"breaks the build","suggestedDiff":"--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub fn ok() {}\n+pub fn broken( {\n","reasoning":"deliberately bad"},"confidence":0.95}
+JSON
+)"
+  sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+    "INSERT INTO audit_entry(finding_id, tier, decision, reason, created_micros, payload_json) \
+     VALUES('$finding_id_e', 'DRAFT', 'ALLOW', 'diagnose: breaks-build seed', 300, '$payload_e')"
+
+  # Run aotf fix --yes; expect non-zero exit and "auto-rolled back" message.
+  set +e
+  local output
+  output="$("$AOTF" fix "$finding_id_e" --yes 2>&1)"
+  local exit_code=$?
+  set -e
+
+  [[ "$exit_code" -ne 0 ]] \
+    || fail "aotf fix should have exited non-zero (output: $output)"
+  printf '%s\n' "$output" | grep -qi "auto-rolled back" \
+    || fail "missing 'auto-rolled back' message: $output"
+
+  # Working tree restored: lib.rs back to pre-apply contents.
+  local body
+  body="$(cat src/lib.rs)"
+  [[ "$body" == "pub fn ok() {}" ]] \
+    || fail "auto-rollback didn't restore lib.rs; got: $body"
+
+  # No tracked-file changes after auto-rollback. (Untracked build
+  # artifacts like target/, Cargo.lock, .aotf/, aotfd.log are expected
+  # and ignored — `git diff --quiet` only inspects tracked content.)
+  git diff --quiet \
+    || fail "tracked files dirty after auto-rollback: $(git diff --name-only)"
+
+  # HEAD matches pre-apply HEAD (apply doesn't move HEAD; this asserts
+  # nothing snuck a commit in mid-apply).
+  local post_rollback_head
+  post_rollback_head="$(git rev-parse HEAD)"
+  [[ "$post_rollback_head" == "$pre_apply_head" ]] \
+    || fail "HEAD moved after auto-rollback: $pre_apply_head -> $post_rollback_head"
+
+  # Audit log: one fix DENY row with reason mentioning auto-rollback.
+  local rb_count
+  rb_count="$(sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+    "SELECT COUNT(*) FROM audit_entry \
+     WHERE reason LIKE 'fix:%auto-rollback%' AND decision='DENY' AND finding_id='$finding_id_e'")"
+  [[ "$rb_count" == "1" ]] \
+    || fail "expected 1 fix auto-rollback row for $finding_id_e, got $rb_count"
+
+  log "Scenario E: PASS"
+}
 scenario_f() { log "Scenario F: PENDING (Phase 3 task 3.7)"; }
 scenario_g() { log "Scenario G: PENDING (Phase 3 task 3.8)"; }
 
