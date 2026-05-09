@@ -12,6 +12,12 @@ description = "AOTF daemon: file watchers, plugin loader, IPC server."
 name = "aotfd"
 path = "src/main.rs"
 
+[features]
+default = ["docker"]
+# Enables the Docker container log watcher (FR-09). Off by default for
+# build environments without Docker libraries available.
+docker = ["dep:bollard", "dep:futures-util"]
+
 [dependencies]
 aotf-core-types = { workspace = true }
 aotf-diagnose = { workspace = true, features = ["mock"] }
@@ -26,6 +32,8 @@ tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
+bollard = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

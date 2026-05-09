@@ -29,6 +29,10 @@ tempfile = "3"
 toml = "0.8"
 uuid = { version = "1", features = ["v7", "serde"] }
 
+bollard = { version = "0.21", default-features = false }
+futures-util = "0.3"
+sha2 = "0.10"
+
 aotf-core-types = { path = "crates/aotf-core-types" }
 aotf-ipc-protocol = { path = "crates/aotf-ipc-protocol" }
 aotf-storage = { path = "crates/aotf-storage" }
