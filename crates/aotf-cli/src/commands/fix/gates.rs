@@ -15,6 +15,7 @@
 //! - 5 (per-repo mutex)     → `gate_repo_mutex` (queued, 2.6)
 
 use anyhow::{Result, bail};
+use aotf_core_types::ActionTier;
 use aotf_diagnose::DiagnosisOutput;
 
 /// Gate 1 — diff preview (FR-23, FR-30, FR-31).
@@ -75,6 +76,62 @@ pub fn gate_confidence_floor(
         );
     }
     Ok(())
+}
+
+/// Count the distinct files touched by a unified diff.
+///
+/// Recognizes `diff --git a/X b/Y` (git format) — each such header marks
+/// one file. Falls back to counting `+++ ` lines (skipping `/dev/null`,
+/// which marks a deletion-half) for plain `diff -u` output. A diff with
+/// neither form returns `0`.
+pub fn count_files_in_diff(diff: &str) -> usize {
+    let git_count = diff
+        .lines()
+        .filter(|l| l.starts_with("diff --git "))
+        .count();
+    if git_count > 0 {
+        return git_count;
+    }
+    diff.lines()
+        .filter(|l| l.starts_with("+++ ") && !l.contains("/dev/null"))
+        .count()
+}
+
+/// Gate 3 — blast radius (FR-25).
+///
+/// Single-file diffs pass. Multi-file diffs require
+/// `--override-blast-radius` AND escalate the gatekeeper tier to
+/// `EXECUTE_IRREVERSIBLE` — see [`tier_for_blast_radius`]. Empty diffs
+/// (parser found zero files) bail.
+pub fn gate_blast_radius(file_count: usize, override_blast_radius: bool) -> Result<()> {
+    if file_count == 0 {
+        bail!("diff parsed to zero files; cannot determine blast radius");
+    }
+    if file_count > 1 && !override_blast_radius {
+        bail!(
+            "multi-file diff touches {file_count} files; \
+             pass `--override-blast-radius` to apply (this also escalates \
+             the gatekeeper tier from EXECUTE_REVERSIBLE to EXECUTE_IRREVERSIBLE)"
+        );
+    }
+    Ok(())
+}
+
+/// Map blast radius to the gatekeeper [`ActionTier`].
+///
+/// - `1` file ⇒ `EXECUTE_REVERSIBLE` (single-file fix; rollback ref tag in
+///   gate 4 makes this safe).
+/// - `> 1` files ⇒ `EXECUTE_IRREVERSIBLE` (the walking-skeleton policy
+///   denies; FR-106 consent token is needed to unlock).
+/// - `0` files is a programmer error reachable only if `gate_blast_radius`
+///   was bypassed; we still return REVERSIBLE rather than panicking so
+///   the audit trail captures the wrong-shape input gracefully.
+pub fn tier_for_blast_radius(file_count: usize) -> ActionTier {
+    if file_count > 1 {
+        ActionTier::ExecuteIrreversible
+    } else {
+        ActionTier::ExecuteReversible
+    }
 }
 
 #[cfg(test)]
@@ -152,5 +209,68 @@ mod tests {
     fn override_bypasses_floor() {
         gate_confidence_floor(0.0, 0.7, true).expect("override must always pass");
         gate_confidence_floor(-1.0, 0.7, true).expect("override is unconditional");
+    }
+
+    // ---- gate 3 (blast radius) ----
+
+    const SINGLE_FILE_GIT_DIFF: &str =
+        "diff --git a/src/x.rs b/src/x.rs\n--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+b\n";
+    const TWO_FILE_GIT_DIFF: &str = "diff --git a/src/x.rs b/src/x.rs\n--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/src/y.rs b/src/y.rs\n--- a/src/y.rs\n+++ b/src/y.rs\n@@ -1 +1 @@\n-c\n+d\n";
+    const SINGLE_FILE_PLAIN_DIFF: &str = "--- src/x.rs\n+++ src/x.rs\n@@ -1 +1 @@\n-a\n+b\n";
+    const ADDED_FILE_PLAIN_DIFF: &str = "--- /dev/null\n+++ src/new.rs\n@@ -0,0 +1 @@\n+hello\n";
+
+    #[test]
+    fn count_files_in_git_diff_per_header() {
+        assert_eq!(count_files_in_diff(SINGLE_FILE_GIT_DIFF), 1);
+        assert_eq!(count_files_in_diff(TWO_FILE_GIT_DIFF), 2);
+    }
+
+    #[test]
+    fn count_files_falls_back_to_plus_plus_plus_lines() {
+        assert_eq!(count_files_in_diff(SINGLE_FILE_PLAIN_DIFF), 1);
+        // `--- /dev/null` is not counted; only the `+++ src/new.rs` line.
+        assert_eq!(count_files_in_diff(ADDED_FILE_PLAIN_DIFF), 1);
+    }
+
+    #[test]
+    fn count_files_in_empty_or_useless_diff_is_zero() {
+        assert_eq!(count_files_in_diff(""), 0);
+        assert_eq!(count_files_in_diff("just some text\nno diff markers"), 0);
+    }
+
+    #[test]
+    fn single_file_diff_passes_blast_radius_gate() {
+        gate_blast_radius(1, false).expect("single-file diff must pass without override");
+    }
+
+    #[test]
+    fn multi_file_diff_blocks_without_override() {
+        let err = gate_blast_radius(3, false).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("3 files"), "got: {msg}");
+        assert!(
+            msg.contains("--override-blast-radius") && msg.contains("EXECUTE_IRREVERSIBLE"),
+            "must explain the consequence: {msg}"
+        );
+    }
+
+    #[test]
+    fn multi_file_diff_passes_with_override() {
+        gate_blast_radius(2, true).expect("override must let multi-file pass");
+        gate_blast_radius(50, true).expect("override is unconditional regardless of count");
+    }
+
+    #[test]
+    fn zero_file_diff_always_bails() {
+        let err = gate_blast_radius(0, true).unwrap_err();
+        assert!(err.to_string().contains("zero files"));
+    }
+
+    #[test]
+    fn tier_escalates_only_when_multi_file() {
+        assert_eq!(tier_for_blast_radius(0), ActionTier::ExecuteReversible);
+        assert_eq!(tier_for_blast_radius(1), ActionTier::ExecuteReversible);
+        assert_eq!(tier_for_blast_radius(2), ActionTier::ExecuteIrreversible);
+        assert_eq!(tier_for_blast_radius(99), ActionTier::ExecuteIrreversible);
     }
 }

@@ -56,8 +56,8 @@ pub struct FixOptions {
 }
 
 /// Orchestration entry point. Loads the most recent decision for the
-/// finding and runs gates 1–2; gates 3–5 + apply + verify + audit land
-/// incrementally per MVP-PROGRESS.md tasks 2.4–2.10.
+/// finding and runs gates 1–3; gates 4–5 + apply + verify + audit land
+/// incrementally per MVP-PROGRESS.md tasks 2.5–2.10.
 pub fn run(runtime_dir: &Path, finding_id: &str, opts: FixOptions) -> Result<()> {
     let decision = load_latest_decision(runtime_dir, finding_id)?;
 
@@ -70,10 +70,16 @@ pub fn run(runtime_dir: &Path, finding_id: &str, opts: FixOptions) -> Result<()>
         opts.override_confidence,
     )?;
 
+    let diff = decision.diagnosis.suggested_diff.as_deref().unwrap_or("");
+    let file_count = gates::count_files_in_diff(diff);
+    gates::gate_blast_radius(file_count, opts.override_blast_radius)?;
+    let escalated_tier = gates::tier_for_blast_radius(file_count);
+
     bail!(
-        "fix gates 3–5 + apply + verify queued in MVP-PROGRESS.md tasks 2.4–2.10 \
-         (finding={finding_id} override_blast_radius={obr})",
-        obr = opts.override_blast_radius,
+        "fix gates 4–5 + apply + verify queued in MVP-PROGRESS.md tasks 2.5–2.10 \
+         (finding={finding_id} files={file_count} \
+         would-call-gate.evaluate-with-tier={tier})",
+        tier = escalated_tier.as_wire_str(),
     )
 }
 
@@ -170,12 +176,15 @@ mod tests {
 
     fn seed_diagnose_row(runtime_dir: &Path, finding_id: &str, with_diff: bool, confidence: f64) {
         let storage = Storage::open(paths::audit_db(runtime_dir)).unwrap();
+        // Single-file diff in standard `diff -u` form so gate 3's
+        // file counter sees exactly one file. Multi-file fixtures and
+        // `+++ /dev/null` cases live in the gates::tests module.
         let diagnosis = if with_diff {
             json!({
                 "file": "src/x.rs",
                 "line": 7,
                 "summary": "wrong type",
-                "suggestedDiff": "@@ -1 +1 @@\n-a\n+b\n",
+                "suggestedDiff": "--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+b\n",
                 "reasoning": "compiler said so",
             })
         } else {
@@ -234,7 +243,7 @@ mod tests {
         // Gates 1 and 2 pass; we hit the "gates 3-5 queued" bail.
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.4"),
+            msg.contains("queued") && msg.contains("2.5"),
             "should reach the 'queued' bail after gates 1 and 2: {msg}"
         );
     }
@@ -279,7 +288,7 @@ mod tests {
         .unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.4"),
+            msg.contains("queued") && msg.contains("2.5"),
             "override must let gate 2 pass even at confidence=0.0: {msg}"
         );
     }
