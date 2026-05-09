@@ -59,6 +59,19 @@ impl ActionTier {
 
 /// Where a [`Finding`] came from. Walking-skeleton scope is `FileTail`,
 /// `DockerStdout`, and `Manual`. Polled sources (Loki, Datadog) are Growth.
+///
+/// # Payload conventions per source
+///
+/// `payload` is a free-form `serde_json::Value` on the wire, but each source
+/// has a documented shape. New variants must document their convention here
+/// and add a round-trip fixture under `fixtures/finding-v1/`.
+///
+/// - `FileTail` — `{ "path": String }` — absolute or watch-relative path.
+/// - `DockerStdout` — `{ "container_id": String, "stream": "stdout" | "stderr" }`
+///   — `container_id` is the full 64-char Docker container id (not the
+///   short 12-char form). `stream` distinguishes which std stream the line
+///   came from. The Finding `summary` is the log line itself.
+/// - `Manual` — empty object `{}` or arbitrary user-supplied JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[ts(export)]
