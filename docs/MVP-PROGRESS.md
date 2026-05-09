@@ -32,7 +32,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 
 - [x] **0.1** Add `deny.toml` + `cargo-deny check` step in `.github/workflows/ci.yml` (advisories, licenses, sources, bans).
 - [x] **0.2** FR-105 AC.1 integration test in `crates/aotf-gatekeeper/tests/`: a plugin attempting an IRREVERSIBLE method without a prior gate ALLOW must be rejected; assert audit entry has `decision=DENY`.
-- [ ] **0.3** FR-105 AC.2 mutation-style test: flip the allow/deny return in `gate.rs` via a `#[cfg(test)] feature = "mutation"` shim; ≥1 integration test must fail under the mutation.
+- [x] **0.3** FR-105 AC.2 mutation-style test: flip the allow/deny return in `gate.rs` via a `#[cfg(test)] feature = "mutation"` shim; ≥1 integration test must fail under the mutation.
 - [ ] **0.4** FR-105 AC.5 completeness test: assert every JSON-RPC method constant in `aotf-ipc-protocol::methods` has an entry in `tier_map`.
 - [ ] **0.5** Storage migration `0002_audit_consent_fields.sql`: add nullable `approver TEXT`, `reason TEXT`, `consent_token_id TEXT`, `assertion_hash TEXT` to `findings` table. Update `NewAuditEntry` builder; existing call sites pass `None`.
 - [ ] **0.6** NFR-R02 SIGKILL durability test in `crates/aotf-storage/tests/`: write 100 entries, SIGKILL the writer mid-batch, reopen, assert no entries lost (WAL checkpoint).
