@@ -40,7 +40,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 
 ## Phase 1 — AI diagnosis subprocess (FR-17–21, FR-61, FR-63, FR-92, FR-93, FR-94)
 
-- [ ] **1.1** Create `crates/aotf-diagnose/` (lib crate). Add to workspace members in root `Cargo.toml`.
+- [x] **1.1** Create `crates/aotf-diagnose/` (lib crate). Add to workspace members in root `Cargo.toml`.
 - [ ] **1.2** Define `trait BackendDriver { async fn diagnose(&self, finding: &Finding) -> Result<DiagnosisOutput, DiagnoseError>; }` in `aotf-diagnose/src/lib.rs`.
 - [ ] **1.3** `DiagnosisOutput` struct: `{ file: PathBuf, line: u32, summary: String, suggested_diff: Option<String>, reasoning: String }`. Round-trip serde test.
 - [ ] **1.4** `MockDriver` (lib-only, behind `#[cfg(any(test, feature = "mock"))]`): deterministic outputs keyed by finding hash.
