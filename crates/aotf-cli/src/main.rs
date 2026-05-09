@@ -76,6 +76,11 @@ enum Command {
         /// Finding id to diagnose. Required when `--pre-push` is absent.
         finding_id: Option<String>,
     },
+    /// Roll back a fix to its rollback ref tag (regardless of merge state).
+    Rollback {
+        /// Finding id whose fix to roll back.
+        finding_id: String,
+    },
     /// Check toolchain prerequisites and runtime paths.
     Doctor,
 }
@@ -138,6 +143,7 @@ fn main() -> Result<()> {
             pre_push,
             finding_id,
         } => commands::diagnose::run(&runtime, pre_push, finding_id),
+        Command::Rollback { finding_id } => commands::rollback::run(&finding_id),
         Command::Doctor => commands::doctor::run(&runtime),
     }
 }
