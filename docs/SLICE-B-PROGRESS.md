@@ -1,0 +1,102 @@
+# AOTF Slice B — Real Input Source — Progress
+
+> Ralph Loop reads this file each iteration, picks the next unchecked task,
+> implements it surgically (CLAUDE.md §3), verifies via the gate below,
+> and marks it `[x]`. Do **not** check items unless the verification gate
+> passes for that specific task.
+>
+> **Started:** 2026-05-09 — driven by
+> `/home/kites/.claude/plans/review-current-status-compare-optimized-avalanche.md`.
+> Predecessor: `docs/MVP-PROGRESS.md` (wedge complete 2026-05-09).
+
+## Verification gate (run after every task)
+
+```bash
+cargo fmt --all -- --check \
+  && cargo clippy --workspace --all-targets -- -D warnings \
+  && cargo test --workspace \
+  && bash scripts/e2e_demo.sh \
+  && bash scripts/dogfood.sh \
+  && bun test
+```
+
+All six must exit 0. If any fail, fix before marking the task complete or
+proceeding to the next task. If stuck for 3 consecutive iterations on the
+same task, append a `### Blocker on <task-id>` note below and skip it.
+
+Self-review checklist before marking `[x]`:
+- (a) Diff is surgical per CLAUDE.md §3 — no adjacent "improvements".
+- (b) No new orphans (unused imports/vars/fns introduced by the change).
+- (c) Every changed line traces to the task description.
+
+## Final completion gate (gates the `<promise>` emit)
+
+In addition to the per-task gate above, **every checkbox** in Phases 0–5
+must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
+Promise: `<promise>REAL_INPUT_SHIPPING</promise>`.
+
+---
+
+## Phase 0 — Foundation: watcher source abstraction & shared primitives
+
+- [ ] **0.1** Define `WatcherSource` trait in `crates/aotfd/src/watcher.rs`: a single method `fn spawn(self, findings_tx: mpsc::Sender<Finding>) -> Result<WatcherHandle>` where `WatcherHandle` carries a kill-switch + join handle. Refactor existing file watcher into `FileWatcherSource` impl. **No behavior change**; existing `integration_watch.rs` test must still pass unchanged.
+- [ ] **0.2** Extend `FindingSource` enum (`crates/aotf-core-types/src/lib.rs:62`) — `DockerStdout` already exists; add a `container_id: String` payload field convention documented in the rustdoc above the enum. Update wire-format snapshot test.
+- [ ] **0.3** Add `crates/aotfd/src/dedup.rs` skeleton: `struct DedupCache { window: Duration, entries: BTreeMap<u64, Instant> }` with `fn check_and_insert(&mut self, key: u64) -> DedupVerdict::{Fresh, Suppressed}`. No callers yet — pure data structure + unit tests.
+- [ ] **0.4** Add `crates/aotfd/src/rate_limit.rs` skeleton: token-bucket primitive `struct RateLimiter { capacity: u32, refill_per_sec: u32, tokens: f64, last: Instant }` with `fn try_acquire(&mut self) -> bool`. Unit tests for steady-state, burst, and starvation.
+- [ ] **0.R** Phase 0 review: invariants — (a) no public-API change to `aotf-core-types::Finding`, (b) `WatcherSource` trait is `Send + 'static`, (c) `cargo doc --workspace --no-deps` warns zero. Append a one-line note to `CHANGELOG.md` `[Unreleased]`.
+
+## Phase 1 — Docker container log watcher (FR-09 completion)
+
+- [ ] **1.1** Add `bollard` (Docker SDK) to `aotfd` crate deps (Cargo.toml workspace + crate). Use a feature flag `docker` (default on) so it can be compiled out for hosts without Docker.
+- [ ] **1.2** Implement `DockerWatcherSource` (`crates/aotfd/src/watcher_docker.rs`) — connect via Unix socket (`/var/run/docker.sock` default, override via `--docker-host`), `inspect` the target container, then `logs(stdout=true, stderr=true, follow=true)` stream. Convert each line ending in known error patterns (start with `Error`, `error`, `panic`, `Exception`, `FATAL` — tier this list in a const) into a `Finding { source: DockerStdout, summary: line, payload: { container_id, stream } }`.
+- [ ] **1.3** Wire `DockerWatcherSource` into `aotfd::main::main()` (line 75–77 today): new CLI flag `--watch-docker-container <id>` (multi-arg, can repeat). When provided, spawn one `DockerWatcherSource` per id alongside the file watcher. All sources share the same `findings_tx`.
+- [ ] **1.4** Backpressure: bound the `findings_tx` channel to capacity 100 (`mpsc::channel(100)` instead of unbounded). On full-channel send, log a `tracing::warn!` with `dropped_count` and continue (DropOldest semantics realized via bounded send + `try_send` returning Full).
+- [ ] **1.5** Integration test `crates/aotfd/tests/docker_watch.rs` — uses `bollard` with a mocked Docker daemon (or skipped via `#[cfg(feature = "docker-it")]` and a real local daemon). Asserts: starting a busybox container that emits 5 `Error: ...` lines yields 5 `Findings` with `source = DockerStdout` within 5s (NFR-P07 latency budget).
+- [ ] **1.6** Update `aotf-cli/src/commands/watch.rs` to forward `--watch-docker-container` flags to the daemon spawn.
+- [ ] **1.R** Phase 1 review: invariants — (a) latency p99 from Docker log emit → Finding emit ≤ 5s (FR-09 SLA, measured in 1.5 test), (b) when Docker is unreachable, daemon logs once and continues (not crash), (c) `--watch-dir` still works without `--watch-docker-container`. Append CHANGELOG bullet.
+
+## Phase 2 — Deduplication (FR-10)
+
+- [ ] **2.1** Add a dedup gate function `aotfd::dedup::should_dispatch(finding, cache, clock) -> bool` that hashes `(source, summary)` (NOT id, NOT created_at), checks cache, returns `false` if a key was seen within window. Pure function + unit tests.
+- [ ] **2.2** Wire into `crates/aotfd/src/main.rs::drain_findings` (around line 200) — before `dispatch_diagnose`, call dedup gate; if suppressed, write a single `NewAuditEntry { decision: Suppressed, reason: "dedup-window-90s" }` and skip diagnose. New `AuditDecision::Suppressed` variant in `crates/aotf-storage/src/audit.rs`. Migration `0003_audit_decision_suppressed.sql` if the decision column is constrained.
+- [ ] **2.3** Make window configurable via `~/.aotf/config.toml` `[dedup] window_secs = 90`; default 90 if absent. Plumb through `aotfd::config`.
+- [ ] **2.4** Integration test in `crates/aotfd/tests/dedup_integration.rs`: emit two identical Findings within window → second is suppressed → audit shows one `Allow` + one `Suppressed`. Emit two identical 91s apart → both `Allow`.
+- [ ] **2.5** Bench harness (`crates/aotfd/benches/dedup_bench.rs`, criterion) — confirm dedup gate adds <100µs per Finding at cache size 10K.
+- [ ] **2.R** Phase 2 review: invariants — (a) `Suppressed` audit entries never trigger diagnose subprocess, (b) cache eviction is bounded (entries older than window get removed on insert), (c) hash collision tolerated (different summaries with same hash → both go through; verified by deliberately-colliding test). Append CHANGELOG bullet.
+
+## Phase 3 — Rate-limit (FR-11)
+
+- [ ] **3.1** Per-source `RateLimiter` registry `HashMap<FindingSource, RateLimiter>` in `aotfd::main` state. New limiter created lazily on first emit from a source.
+- [ ] **3.2** Wire into `drain_findings` *after* dedup, *before* diagnose dispatch: if `try_acquire()` returns false, audit `Decision::RateLimited { source, capacity, refill }` and skip diagnose. New audit decision variant + migration if needed.
+- [ ] **3.3** Config in `~/.aotf/config.toml`: `[rate_limit.<source>] capacity = N, refill_per_sec = M`; defaults from a const `DEFAULT_LIMITS: &[(FindingSource, u32, u32)]`.
+- [ ] **3.4** Integration test in `crates/aotfd/tests/rate_limit_integration.rs`: emit 100 Findings in 1s from a single source with capacity=10, refill=10/s → exactly 10–13 reach diagnose (allow for clock jitter), rest are `RateLimited`. Cap memory at the daemon: `ps -o rss` after 1000-emit burst stays <100MB (NFR-P01).
+- [ ] **3.5** Document in `README.md` "Configuration" section: how to tune `[dedup]` and `[rate_limit.*]`.
+- [ ] **3.R** Phase 3 review: invariants — (a) rate-limit applies *after* dedup (verify via test ordering), (b) rate-limit decisions are auditable and human-readable, (c) per-source isolation: one source flooding doesn't starve others (test: spam FileTail at capacity, DockerStdout still passes). Append CHANGELOG bullet.
+
+## Phase 4 — Real pre-push hook (FR-14, partial)
+
+- [ ] **4.1** Define classifier in `crates/aotf-cli/src/pre_push/classifier.rs`: `fn classify(path: &Path, prod_patterns: &[Pattern]) -> ActionTier`. Pure function + table tests covering every pattern category.
+- [ ] **4.2** Implement `aotf diagnose --pre-push` body in `crates/aotf-cli/src/commands/diagnose.rs` (currently stubbed at line ~33). Reads `git diff --cached --name-status`, maps to tiers, prints findings, exits 1 if any IRREVERSIBLE OR (config block AND non-IRREVERSIBLE). Uses existing `Finding` struct with `source: PrePushHook` (new variant in `FindingSource`) — note this triggers wire-format snapshot update.
+- [ ] **4.3** Replace `PRE_PUSH_HOOK` constant body (init.rs:17) with a hook that propagates exit code from `aotf diagnose --pre-push`. **Do NOT change `install_pre_push_hook_in()` semantics** — preserve-existing-hook behavior at line 104 stays.
+- [ ] **4.4** Audit-log every pre-push run with summary `pre-push: N files, M IRREVERSIBLE, K REVERSIBLE` (one entry per push, not per file — pushes are coarse-grained events).
+- [ ] **4.5** Integration test in `crates/aotf-cli/tests/pre_push_integration.rs`: stage a `migrations/0099_add_column.sql` → run pre-push hook → exit 1 + audit entry. Stage `src/foo.rs` only → exit 0 with warn output. Stage both → exit 1 (IRREVERSIBLE wins).
+- [ ] **4.6** Update `crates/aotf-cli/src/commands/init.rs:125-165` test suite: add a test that the new hook body contains `aotf diagnose --pre-push` (string match) and exits 0 when `aotf` not on PATH (preserved silent-pass-through behavior).
+- [ ] **4.R** Phase 4 review: invariants — (a) hook exits 0 when no staged files (push of empty range), (b) hook never prompts for input (must work in non-interactive `git push`), (c) hook honors `~/.aotf/config.toml [pre_push] enabled = false` for opt-out. Append CHANGELOG bullet.
+
+## Phase 5 — Dogfood + final verification
+
+- [ ] **5.1** Scenario H — Docker watcher: `docker run` a container that prints 3 `Error: ...` lines, run `aotfd --watch-docker-container $cid`, assert 3 Findings within 5s, audit log shows them. Skip on hosts without `docker` binary.
+- [ ] **5.2** Scenario I — Dedup: emit 5 identical file-mod events within 1s → assert exactly 1 `Allow` + 4 `Suppressed` in audit.
+- [ ] **5.3** Scenario J — Rate-limit: simulate 100 events in 1s on a source with capacity=10 → assert ≥87 `RateLimited` in audit.
+- [ ] **5.4** Scenario K — Pre-push: `git add migrations/0099_demo.sql && git push origin HEAD --dry-run` → assert push aborts with exit 1, message mentions IRREVERSIBLE.
+- [ ] **5.5** Run `bash scripts/dogfood.sh` from a fresh `mktemp -d` HOME → all 11 scenarios (A–K) pass, exit 0.
+- [ ] **5.6** Confirm zero `TODO(slice-b)` in `crates/`, `scripts/`, `docs/`: `! grep -rn 'TODO(slice-b)' crates/ scripts/ docs/`.
+- [ ] **5.7** Update `README.md` "Quickstart" with one-paragraph addition demonstrating `--watch-docker-container` use.
+- [ ] **5.8** Final review: re-read the driver plan top to bottom; confirm every task is `[x]`, every invariant in the X.R reviews holds, CHANGELOG has 5 bullets (one per phase). Then emit the promise.
+- [ ] **5.9** Emit `<promise>REAL_INPUT_SHIPPING</promise>` **only** when 5.1–5.8 succeed.
+
+---
+
+## Blocker log
+
+(Append `### Blocker on <task-id>` notes here if a task fails 3 consecutive iterations.)
