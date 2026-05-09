@@ -29,7 +29,7 @@ tempfile = "3"
 toml = "0.8"
 uuid = { version = "1", features = ["v7", "serde"] }
 
-bollard = { version = "0.21", default-features = false }
+bollard = { version = "0.21", default-features = false, features = ["pipe"] }
 futures-util = "0.3"
 sha2 = "0.10"
 
