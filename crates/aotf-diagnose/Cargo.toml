@@ -9,3 +9,5 @@ repository.workspace = true
 description = "AOTF AI diagnosis subprocess wrapper (BackendDriver trait + drivers)."
 
 [dependencies]
+aotf-core-types = { workspace = true }
+thiserror = { workspace = true }
