@@ -17,6 +17,10 @@ default = ["docker"]
 # Enables the Docker container log watcher (FR-09). Off by default for
 # build environments without Docker libraries available.
 docker = ["dep:bollard", "dep:futures-util"]
+# Enables integration tests that spawn real Docker containers via the
+# `docker` CLI. Off by default; CI / dev opt in via
+# `cargo test -p aotfd --features docker-it`.
+docker-it = ["docker"]
 
 [dependencies]
 aotf-core-types = { workspace = true }
