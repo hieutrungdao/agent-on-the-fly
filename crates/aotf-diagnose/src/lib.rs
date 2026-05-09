@@ -8,6 +8,8 @@
 //! (`MockDriver`) and 1.5 (`ClaudeCodeDriver`); the [`DiagnosisOutput`]
 //! struct fields land in task 1.3.
 
+pub mod claude_code;
+
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 
