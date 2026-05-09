@@ -53,7 +53,9 @@ log "building release binaries"
 cargo build --release --workspace >/dev/null
 
 AOTF="$REPO_ROOT/target/release/aotf"
-[[ -x "$AOTF" ]] || fail "release binary $AOTF missing"
+AOTFD="$REPO_ROOT/target/release/aotfd"
+[[ -x "$AOTF" ]]  || fail "release binary $AOTF missing"
+[[ -x "$AOTFD" ]] || fail "release binary $AOTFD missing"
 
 # ---------------------------------------------------------------------------
 # Tempdir HOME isolation — every scenario runs in its own clean HOME so
@@ -89,7 +91,66 @@ scenario_a() {
 # scenario when its checkbox is up.
 # ---------------------------------------------------------------------------
 
-scenario_b() { log "Scenario B: PENDING (Phase 3 task 3.3)"; }
+scenario_b() {
+  log "Scenario B: aotfd watcher → aotf diagnose (mock)"
+  cd "$TMPDIR_PATH"
+
+  # Spawn aotfd watching .aotf-watch. AOTF_BACKEND=mock makes the
+  # diagnose-dispatch path inside aotfd use MockDriver so this scenario
+  # doesn't depend on a real claude-code binary on PATH.
+  AOTF_BACKEND=mock "$AOTFD" \
+      --watch-dir "$TMPDIR_PATH/.aotf-watch" \
+      >"$TMPDIR_PATH/aotfd.log" 2>&1 &
+  DAEMON_PID=$!
+
+  # Wait for the audit DB to appear (daemon-up signal).
+  for _ in $(seq 1 50); do
+    [[ -f "$TMPDIR_PATH/.aotf/run/audit.db" ]] && break
+    sleep 0.1
+  done
+  [[ -f "$TMPDIR_PATH/.aotf/run/audit.db" ]] || fail "audit db not created within 5s"
+
+  # Seed a tiny "Rust file with an obvious bug" inside the watched dir.
+  # The notify watcher fires on the create + modify events and emits a
+  # Finding regardless of the file's contents — we use real-looking
+  # source so a human reading the dogfood transcript sees what aotf is
+  # for, not what the test is for.
+  cat >"$TMPDIR_PATH/.aotf-watch/main.rs" <<'RS'
+fn main() {
+    let x: i32 = "this won't compile";
+    println!("{x}");
+}
+RS
+
+  # Wait for the watcher's gate.evaluate row to land (DRAFT/ALLOW from
+  # the gatekeeper). Use sqlite3 to read the full finding_id; `aotf
+  # audit ls` truncates to 24 chars for display.
+  finding_id=""
+  for _ in $(seq 1 50); do
+    finding_id="$(sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+        "SELECT finding_id FROM audit_entry WHERE tier='DRAFT' AND decision='ALLOW' ORDER BY id ASC LIMIT 1" \
+        2>/dev/null || true)"
+    [[ -n "$finding_id" && "$finding_id" != "-" ]] && break
+    sleep 0.1
+  done
+  [[ -n "$finding_id" && "$finding_id" != "-" ]] || fail "no finding emitted within 5s"
+
+  # Stop aotfd so the audit DB is closed cleanly before `aotf diagnose`
+  # opens it read-only.
+  kill -TERM "$DAEMON_PID" 2>/dev/null || true
+  wait "$DAEMON_PID" 2>/dev/null || true
+  DAEMON_PID=""
+
+  # Run aotf diagnose with the mock backend; output is pretty JSON.
+  output="$(AOTF_BACKEND=mock "$AOTF" diagnose "$finding_id" 2>&1)" \
+    || fail "aotf diagnose exited non-zero: $output"
+  printf '%s\n' "$output" | grep -q '"file"' \
+    || fail "diagnose output missing 'file' field: $output"
+  printf '%s\n' "$output" | grep -q '"summary"' \
+    || fail "diagnose output missing 'summary' field: $output"
+
+  log "Scenario B: PASS (finding=$finding_id)"
+}
 scenario_c() { log "Scenario C: PENDING (Phase 3 task 3.4)"; }
 scenario_d() { log "Scenario D: PENDING (Phase 3 task 3.5)"; }
 scenario_e() { log "Scenario E: PENDING (Phase 3 task 3.6)"; }
