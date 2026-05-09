@@ -9,7 +9,52 @@
 
 ## Project Status
 
-**Pre-alpha — research and planning phase.** This repository currently contains the product brief, PRD, architecture, and epics. Runnable code has not yet landed. If you're looking to try AOTF, watch/star the repo and check back once the MVP milestone closes. If you're interested in shaping the design, feedback on the docs is extremely welcome.
+**Pre-alpha — walking-skeleton MVP is landing in stages.** The PRD,
+architecture, and epics live in [`docs/`](./docs); a demoable wedge of
+the Proactive DevOps pillar (file watcher → AI diagnosis → 5-gate fix
+engine with auto-rollback) is being built out per
+[`docs/MVP-PROGRESS.md`](./docs/MVP-PROGRESS.md). If you're interested
+in shaping the design, feedback on the docs is extremely welcome.
+
+## Quickstart
+
+The current binaries cover the foundational user loop: initialize a
+workspace, watch for file events, and run a diagnose against any
+finding. The full fix engine (`aotf fix`, `aotf rollback`) is wired
+behind the same CLI but currently denies any IRREVERSIBLE attempt
+under the walking-skeleton policy until the FR-106 consent token
+lands.
+
+```bash
+# Build the binaries (workspace, debug — release with --release).
+cargo build --workspace
+
+# Initialize an AOTF workspace in a project. Lays down ~/.aotf/config.toml,
+# .aotf-watch/, and a .git/hooks/pre-push stub.
+./target/debug/aotf init
+
+# Spawn the daemon. Watches .aotf-watch/ for create + modify events
+# and emits Findings via the gatekeeper subprocess.
+#   AOTF_BACKEND=mock — use the in-process MockDriver instead of
+#                      requiring `claude-code` on PATH.
+AOTF_BACKEND=mock ./target/debug/aotfd --watch-dir .aotf-watch &
+
+# Drop a file into the watched directory; the daemon emits a Finding
+# and the diagnose dispatch records a Decision audit row.
+echo "fn main() {}" > .aotf-watch/main.rs
+
+# Inspect the audit log.
+./target/debug/aotf audit ls
+./target/debug/aotf decisions
+
+# Run diagnose against a specific finding (id from the audit log).
+AOTF_BACKEND=mock ./target/debug/aotf diagnose <finding-id>
+```
+
+For an end-to-end script that exercises every scenario the wedge
+supports (init, watch, diagnose, fix gating, auto-rollback, manual
+rollback, multi-file IRREVERSIBLE deny), see
+[`scripts/dogfood.sh`](./scripts/dogfood.sh).
 
 See [`docs/`](./docs) for the current product thinking.
 
