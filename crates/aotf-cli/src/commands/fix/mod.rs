@@ -549,6 +549,17 @@ mod tests {
         .expect("override must let the run reach Ok");
     }
 
+    /// Helper: read `git rev-parse HEAD` from a repo as a string.
+    fn git_head_sha(repo: &Path) -> String {
+        let out = StdCommand::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git rev-parse HEAD failed");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
     #[test]
     fn verify_failure_auto_rolls_back_and_propagates_error() {
         // Apply succeeds (the diff matches the seeded src/x.rs); verify
@@ -557,6 +568,11 @@ mod tests {
         let runtime = tempdir().unwrap();
         let repo = init_repo();
         seed_diagnose_row(runtime.path(), "verify-fails", true, 0.85);
+
+        // Task 2.13: capture HEAD before the run; we'll compare it to
+        // the post-rollback HEAD to assert the rollback restored the
+        // exact same commit (not just a content match).
+        let pre_apply_head = git_head_sha(repo.path());
 
         let err = run_in(
             runtime.path(),
@@ -579,6 +595,13 @@ mod tests {
         // FR-33: working tree restored to pre-apply state.
         let body = std::fs::read_to_string(repo.path().join("src/x.rs")).unwrap();
         assert_eq!(body, "a\n", "auto-rollback must restore src/x.rs to `a`");
+
+        // Task 2.13: HEAD must match the pre-apply HEAD exactly.
+        let post_rollback_head = git_head_sha(repo.path());
+        assert_eq!(
+            post_rollback_head, pre_apply_head,
+            "auto-rollback must leave HEAD at the pre-apply commit"
+        );
 
         // FR-66 audit: one DENY row with reason mentioning auto-rollback.
         let s = aotf_storage::Storage::open_read_only(paths::audit_db(runtime.path())).unwrap();
