@@ -14,7 +14,10 @@
 //! - 4 (rollback ref)       → `gate_rollback_ref` (queued, 2.5)
 //! - 5 (per-repo mutex)     → `gate_repo_mutex` (queued, 2.6)
 
-use anyhow::{Result, bail};
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
 use aotf_core_types::ActionTier;
 use aotf_diagnose::DiagnosisOutput;
 
@@ -132,6 +135,46 @@ pub fn tier_for_blast_radius(file_count: usize) -> ActionTier {
     } else {
         ActionTier::ExecuteReversible
     }
+}
+
+/// Compose the rollback tag name for a finding. Centralized so the
+/// `aotf rollback` command (task 2.9) and the audit log payload share
+/// exactly the same string.
+pub fn rollback_tag_name(finding_id: &str) -> String {
+    format!("aotf/rollback/{finding_id}")
+}
+
+/// Gate 4 — rollback ref (FR-26).
+///
+/// Creates a git tag at HEAD named [`rollback_tag_name`]. The tag is the
+/// hard restore point `git reset --hard <tag>` will use in
+/// `aotf rollback` (task 2.9) and in the auto-rollback path (task 2.8).
+///
+/// Failure modes:
+/// - `repo_dir` is not a git working tree → bail.
+/// - The tag already exists (a previous fix attempt for the same finding
+///   left it behind) → bail; the user can `git tag -d` to clean up
+///   manually. We deliberately don't `-f` overwrite — the prior tag is
+///   the safer rollback target, and silently moving it would corrupt
+///   that.
+pub fn gate_rollback_ref(repo_dir: &Path, finding_id: &str) -> Result<String> {
+    let tag_name = rollback_tag_name(finding_id);
+    let output = Command::new("git")
+        .arg("tag")
+        .arg(&tag_name)
+        .arg("HEAD")
+        .current_dir(repo_dir)
+        .output()
+        .with_context(|| format!("spawn `git tag` in {repo_dir:?}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "git tag {tag_name} failed (exit={:?}): {}",
+            output.status.code(),
+            stderr.trim()
+        );
+    }
+    Ok(tag_name)
 }
 
 #[cfg(test)]
@@ -272,5 +315,79 @@ mod tests {
         assert_eq!(tier_for_blast_radius(1), ActionTier::ExecuteReversible);
         assert_eq!(tier_for_blast_radius(2), ActionTier::ExecuteIrreversible);
         assert_eq!(tier_for_blast_radius(99), ActionTier::ExecuteIrreversible);
+    }
+
+    // ---- gate 4 (rollback ref) ----
+
+    use std::process::Command as StdCommand;
+    use tempfile::tempdir;
+
+    /// Initialize a tiny git repo with a single committed file. Returns
+    /// the repo path. Tests that need an HEAD to tag against use this.
+    fn init_repo() -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        for args in [
+            &["init", "-q", "--initial-branch=main"][..],
+            &["config", "user.email", "t@example.com"][..],
+            &["config", "user.name", "T"][..],
+        ] {
+            let out = StdCommand::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+        std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+        for args in [&["add", "a.txt"][..], &["commit", "-q", "-m", "seed"][..]] {
+            let out = StdCommand::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+        dir
+    }
+
+    fn tag_exists(repo: &Path, name: &str) -> bool {
+        let out = StdCommand::new("git")
+            .args(["rev-parse", "--verify", "--quiet", name])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        out.status.success()
+    }
+
+    #[test]
+    fn rollback_tag_name_uses_finding_id_under_aotf_namespace() {
+        assert_eq!(rollback_tag_name("019e0001"), "aotf/rollback/019e0001");
+    }
+
+    #[test]
+    fn gate_creates_tag_in_aotf_rollback_namespace() {
+        let repo = init_repo();
+        let tag = gate_rollback_ref(repo.path(), "019e0001").unwrap();
+        assert_eq!(tag, "aotf/rollback/019e0001");
+        assert!(tag_exists(repo.path(), &tag), "tag must exist on HEAD");
+    }
+
+    #[test]
+    fn gate_fails_when_tag_already_exists() {
+        let repo = init_repo();
+        gate_rollback_ref(repo.path(), "dup").unwrap();
+        let err = gate_rollback_ref(repo.path(), "dup").unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("aotf/rollback/dup") && msg.contains("failed"),
+            "got: {msg}"
+        );
+    }
+
+    #[test]
+    fn gate_fails_outside_a_git_repo() {
+        let dir = tempdir().unwrap();
+        let err = gate_rollback_ref(dir.path(), "no-repo").unwrap_err();
+        assert!(err.to_string().contains("git tag"));
     }
 }

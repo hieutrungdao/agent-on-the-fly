@@ -55,10 +55,24 @@ pub struct FixOptions {
     pub override_blast_radius: bool,
 }
 
-/// Orchestration entry point. Loads the most recent decision for the
-/// finding and runs gates 1–3; gates 4–5 + apply + verify + audit land
-/// incrementally per MVP-PROGRESS.md tasks 2.5–2.10.
+/// Public CLI entry point: discover the working git repo from the
+/// process CWD, then delegate to [`run_in`].
 pub fn run(runtime_dir: &Path, finding_id: &str, opts: FixOptions) -> Result<()> {
+    let cwd = std::env::current_dir().context("get current_dir for git tag")?;
+    run_in(runtime_dir, &cwd, finding_id, opts)
+}
+
+/// Orchestration body, parameterized on the git working tree
+/// (`repo_dir`) so tests can isolate gate 4's `git tag` to a tempdir.
+/// Loads the most recent decision for the finding and runs gates 1–4;
+/// gate 5 + apply + verify + audit land incrementally per MVP-PROGRESS.md
+/// tasks 2.6–2.10.
+pub fn run_in(
+    runtime_dir: &Path,
+    repo_dir: &Path,
+    finding_id: &str,
+    opts: FixOptions,
+) -> Result<()> {
     let decision = load_latest_decision(runtime_dir, finding_id)?;
 
     gates::gate_diff_preview(&decision.diagnosis, opts.non_interactive)?;
@@ -75,10 +89,12 @@ pub fn run(runtime_dir: &Path, finding_id: &str, opts: FixOptions) -> Result<()>
     gates::gate_blast_radius(file_count, opts.override_blast_radius)?;
     let escalated_tier = gates::tier_for_blast_radius(file_count);
 
+    let rollback_tag = gates::gate_rollback_ref(repo_dir, finding_id)?;
+
     bail!(
-        "fix gates 4–5 + apply + verify queued in MVP-PROGRESS.md tasks 2.5–2.10 \
+        "fix gate 5 + apply + verify queued in MVP-PROGRESS.md tasks 2.6–2.10 \
          (finding={finding_id} files={file_count} \
-         would-call-gate.evaluate-with-tier={tier})",
+         tier={tier} rollback_tag={rollback_tag})",
         tier = escalated_tier.as_wire_str(),
     )
 }
@@ -172,7 +188,36 @@ mod tests {
     use aotf_core_types::ActionTier;
     use aotf_storage::{AuditDecision, NewAuditEntry, Storage};
     use serde_json::json;
+    use std::process::Command as StdCommand;
     use tempfile::tempdir;
+
+    /// Initialize a tiny git repo with a single committed file. Returns
+    /// the repo path. Tests that need an HEAD for gate 4's git tag use this.
+    fn init_repo() -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        for args in [
+            &["init", "-q", "--initial-branch=main"][..],
+            &["config", "user.email", "t@example.com"][..],
+            &["config", "user.name", "T"][..],
+        ] {
+            let out = StdCommand::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+        std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+        for args in [&["add", "a.txt"][..], &["commit", "-q", "-m", "seed"][..]] {
+            let out = StdCommand::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed");
+        }
+        dir
+    }
 
     fn seed_diagnose_row(runtime_dir: &Path, finding_id: &str, with_diff: bool, confidence: f64) {
         let storage = Storage::open(paths::audit_db(runtime_dir)).unwrap();
@@ -213,26 +258,42 @@ mod tests {
 
     #[test]
     fn run_bails_when_no_audit_db_exists() {
-        let dir = tempdir().unwrap();
-        let err = run(dir.path(), "019e-test", FixOptions::default()).unwrap_err();
+        let runtime = tempdir().unwrap();
+        let repo = init_repo();
+        let err = run_in(
+            runtime.path(),
+            repo.path(),
+            "019e-test",
+            FixOptions::default(),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("no audit db"));
     }
 
     #[test]
     fn run_bails_when_no_diagnose_row_for_finding() {
-        let dir = tempdir().unwrap();
+        let runtime = tempdir().unwrap();
+        let repo = init_repo();
         // Create the DB but seed a row for a different finding id.
-        seed_diagnose_row(dir.path(), "other-id", true, 0.8);
-        let err = run(dir.path(), "missing-id", FixOptions::default()).unwrap_err();
+        seed_diagnose_row(runtime.path(), "other-id", true, 0.8);
+        let err = run_in(
+            runtime.path(),
+            repo.path(),
+            "missing-id",
+            FixOptions::default(),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("no diagnose audit row"));
     }
 
     #[test]
-    fn run_with_diff_high_confidence_non_interactive_advances_past_gates_1_2() {
-        let dir = tempdir().unwrap();
-        seed_diagnose_row(dir.path(), "fix-me", true, 0.85);
-        let err = run(
-            dir.path(),
+    fn run_with_diff_high_confidence_non_interactive_advances_past_gates_1_to_4() {
+        let runtime = tempdir().unwrap();
+        let repo = init_repo();
+        seed_diagnose_row(runtime.path(), "fix-me", true, 0.85);
+        let err = run_in(
+            runtime.path(),
+            repo.path(),
             "fix-me",
             FixOptions {
                 non_interactive: true,
@@ -240,20 +301,26 @@ mod tests {
             },
         )
         .unwrap_err();
-        // Gates 1 and 2 pass; we hit the "gates 3-5 queued" bail.
+        // Gates 1-4 pass; we hit the "gate 5 + apply queued" bail.
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.5"),
-            "should reach the 'queued' bail after gates 1 and 2: {msg}"
+            msg.contains("queued") && msg.contains("2.6"),
+            "should reach the 'queued' bail after gates 1-4: {msg}"
+        );
+        assert!(
+            msg.contains("rollback_tag=aotf/rollback/fix-me"),
+            "bail must echo the rollback tag: {msg}"
         );
     }
 
     #[test]
     fn run_blocks_at_gate_2_when_confidence_below_floor() {
-        let dir = tempdir().unwrap();
-        seed_diagnose_row(dir.path(), "low-conf", true, 0.4);
-        let err = run(
-            dir.path(),
+        let runtime = tempdir().unwrap();
+        let repo = init_repo();
+        seed_diagnose_row(runtime.path(), "low-conf", true, 0.4);
+        let err = run_in(
+            runtime.path(),
+            repo.path(),
             "low-conf",
             FixOptions {
                 non_interactive: true,
@@ -274,10 +341,12 @@ mod tests {
 
     #[test]
     fn run_advances_past_gate_2_when_override_confidence_is_set() {
-        let dir = tempdir().unwrap();
-        seed_diagnose_row(dir.path(), "low-conf", true, 0.0);
-        let err = run(
-            dir.path(),
+        let runtime = tempdir().unwrap();
+        let repo = init_repo();
+        seed_diagnose_row(runtime.path(), "low-conf", true, 0.0);
+        let err = run_in(
+            runtime.path(),
+            repo.path(),
             "low-conf",
             FixOptions {
                 non_interactive: true,
@@ -288,17 +357,19 @@ mod tests {
         .unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.5"),
+            msg.contains("queued") && msg.contains("2.6"),
             "override must let gate 2 pass even at confidence=0.0: {msg}"
         );
     }
 
     #[test]
     fn run_with_diff_but_interactive_blocks_at_gate_one() {
-        let dir = tempdir().unwrap();
-        seed_diagnose_row(dir.path(), "fix-me", true, 0.85);
-        let err = run(
-            dir.path(),
+        let runtime = tempdir().unwrap();
+        let repo = init_repo();
+        seed_diagnose_row(runtime.path(), "fix-me", true, 0.85);
+        let err = run_in(
+            runtime.path(),
+            repo.path(),
             "fix-me",
             FixOptions {
                 non_interactive: false,
