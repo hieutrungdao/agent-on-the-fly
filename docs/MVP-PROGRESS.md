@@ -48,7 +48,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 - [x] **1.6** Confidence formula module: `compute_confidence(static_score, test_score, diff_complexity) -> f64` implementing `0.40*static + 0.40*test + 0.20*(1.0 - diff_complexity)` with input clamping to `[0.0, 1.0]` (FR-18). Computed by AOTF only; never read from AI output.
 - [x] **1.7** Wire into `aotfd/src/watcher.rs`: on Finding emit, spawn diagnose() in tokio::spawn; on success, append a `Decision` audit entry with confidence; on timeout (default 30s, configurable), fall back to detection-only (FR-63, NFR-R01). *(Implementation: new `aotfd::diagnose_dispatch` module + `DriverChoice` enum, called from `drain_findings` in main.rs.)*
 - [x] **1.8** `aotf-cli/src/commands/diagnose.rs`: `aotf diagnose <finding-id>` invokes diagnose() against an existing finding; prints structured output (FR-19).
-- [ ] **1.9** `aotf-cli/src/commands/decisions.rs`: `aotf decisions [--since <duration>]` queries decision-log entries via `audit.list` IPC (FR-21).
+- [x] **1.9** `aotf-cli/src/commands/decisions.rs`: `aotf decisions [--since <duration>]` queries decision-log entries via `audit.list` IPC (FR-21). *(Implementation: reads audit DB read-only directly, mirroring `aotf audit ls`. Routing through IPC deferred to when the daemon owns FR-68 PII filtering — both commands move together at that point.)*
 - [ ] **1.10** Unit tests: confidence formula edge cases (0/0/0, 1/1/0, NaN guard), schema rejection, subprocess timeout.
 - [ ] **1.11** Integration test in `crates/aotfd/tests/`: end-to-end Finding → MockDriver diagnose → Decision audit entry visible via `audit.list`.
 
