@@ -9,9 +9,12 @@
 //! struct fields land in task 1.3.
 
 pub mod claude_code;
+pub mod confidence;
 
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
+
+pub use confidence::compute_confidence;
 
 use std::future::Future;
 use std::path::PathBuf;
