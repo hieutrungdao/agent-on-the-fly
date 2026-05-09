@@ -85,7 +85,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 
 - [x] **4.1** Run the verification gate one last time on a clean checkout (`git stash && git stash pop` simulation in the loop). *(Stashed M Cargo.lock + ?? .mcp.json, ran fmt + clippy + workspace tests + e2e + bun all green from the clean state, restored the stash.)*
 - [x] **4.2** Run `bash scripts/dogfood.sh` from a fresh `mktemp -d` HOME; require exit 0. *(Script handles its own HOME isolation via `mktemp -d -t aotf-dogfood-XXXXXX`; exit code 0 with all 7 scenarios PASS verified.)*
-- [ ] **4.3** Update `CHANGELOG.md` `## [Unreleased]` with the wedge entry (one bullet per phase).
+- [x] **4.3** Update `CHANGELOG.md` `## [Unreleased]` with the wedge entry (one bullet per phase).
 - [ ] **4.4** Confirm no `TODO(wedge)` markers remain in source: `! grep -rn 'TODO(wedge)' crates/ scripts/ docs/`.
 - [ ] **4.5** Emit `<promise>MVP_WEDGE_COMPLETE</promise>` **only** when 4.1–4.4 all succeed.
 
