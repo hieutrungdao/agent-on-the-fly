@@ -70,6 +70,27 @@ fn now_micros() -> i64 {
         .unwrap_or(0)
 }
 
+/// Convenience for the gate-fail path: record one DENY row tagged with
+/// the gate name and the underlying error message. Used inside
+/// `.map_err(|e| { audit::record_gate_failure(...); e })?` chains so
+/// each gate's denial leaves a precise audit trail.
+pub fn record_gate_failure(
+    storage: &Storage,
+    finding_id: &str,
+    tier: ActionTier,
+    gate_name: &str,
+    err: &anyhow::Error,
+) {
+    record(
+        storage,
+        finding_id,
+        tier,
+        AuditDecision::Deny,
+        gate_name,
+        serde_json::json!({"phase": gate_name, "error": err.to_string()}),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

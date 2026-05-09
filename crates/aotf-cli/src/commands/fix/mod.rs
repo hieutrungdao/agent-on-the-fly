@@ -31,6 +31,7 @@ pub mod verify;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
+use aotf_core_types::ActionTier;
 use aotf_diagnose::DiagnosisOutput;
 use aotf_storage::{AuditDecision, Storage};
 use serde::Deserialize;
@@ -84,34 +85,75 @@ pub fn run_in(
 ) -> Result<()> {
     let decision = load_latest_decision(runtime_dir, finding_id)?;
 
-    gates::gate_diff_preview(&decision.diagnosis, opts.non_interactive)?;
+    // Open the audit DB up front so gate-fail audits have somewhere
+    // to write. (gatekeeper holds its own writer for diagnose rows;
+    // SQLite WAL handles concurrent appenders.)
+    let audit_db = paths::audit_db(runtime_dir);
+    let storage = Storage::open(&audit_db)
+        .with_context(|| format!("open audit db {audit_db:?} for fix outcome"))?;
+
+    gates::gate_diff_preview(&decision.diagnosis, opts.non_interactive).inspect_err(|e| {
+        audit::record_gate_failure(
+            &storage,
+            finding_id,
+            ActionTier::ExecuteReversible,
+            "gate 1: diff preview",
+            e,
+        );
+    })?;
 
     let min_confidence = load_min_confidence();
     gates::gate_confidence_floor(
         decision.confidence,
         min_confidence,
         opts.override_confidence,
-    )?;
+    )
+    .inspect_err(|e| {
+        audit::record_gate_failure(
+            &storage,
+            finding_id,
+            ActionTier::ExecuteReversible,
+            "gate 2: confidence floor",
+            e,
+        );
+    })?;
 
     let diff = decision.diagnosis.suggested_diff.as_deref().unwrap_or("");
     let file_count = gates::count_files_in_diff(diff);
-    gates::gate_blast_radius(file_count, opts.override_blast_radius)?;
+    gates::gate_blast_radius(file_count, opts.override_blast_radius).inspect_err(|e| {
+        audit::record_gate_failure(
+            &storage,
+            finding_id,
+            gates::tier_for_blast_radius(file_count),
+            "gate 3: blast radius",
+            e,
+        );
+    })?;
     let escalated_tier = gates::tier_for_blast_radius(file_count);
 
-    let rollback_tag = gates::gate_rollback_ref(repo_dir, finding_id)?;
+    let rollback_tag = gates::gate_rollback_ref(repo_dir, finding_id).inspect_err(|e| {
+        audit::record_gate_failure(
+            &storage,
+            finding_id,
+            escalated_tier,
+            "gate 4: rollback ref",
+            e,
+        );
+    })?;
 
     // Held until run_in returns; dropping the file releases the flock.
     // Acquire AFTER the rollback tag so a same-finding-id retry can't
     // race past gate 4's "tag exists" guard while the previous attempt
     // is mid-apply.
-    let _lock_guard = gates::gate_repo_mutex(repo_dir)?;
-
-    // Open the audit DB read-write so this run can record its outcome.
-    // (gatekeeper holds its own writer for diagnose rows; SQLite WAL
-    // handles concurrent appenders.)
-    let audit_db = paths::audit_db(runtime_dir);
-    let storage = Storage::open(&audit_db)
-        .with_context(|| format!("open audit db {audit_db:?} for fix outcome"))?;
+    let _lock_guard = gates::gate_repo_mutex(repo_dir).inspect_err(|e| {
+        audit::record_gate_failure(
+            &storage,
+            finding_id,
+            escalated_tier,
+            "gate 5: repo mutex",
+            e,
+        );
+    })?;
 
     // Apply the patch. On failure, audit DENY, clean up the rollback
     // tag, and propagate.
@@ -442,6 +484,33 @@ mod tests {
         assert!(
             msg.contains("--override-confidence"),
             "must point at the override flag: {msg}"
+        );
+
+        // Task 2.11: gate-2 denial must produce one DENY audit row.
+        let s = aotf_storage::Storage::open_read_only(paths::audit_db(runtime.path())).unwrap();
+        let rows = s.list(None).unwrap();
+        let fix_rows: Vec<_> = rows
+            .iter()
+            .filter(|e| e.reason.starts_with("fix:"))
+            .collect();
+        assert_eq!(fix_rows.len(), 1, "exactly one fix DENY row");
+        assert_eq!(fix_rows[0].decision, AuditDecision::Deny);
+        assert!(
+            fix_rows[0].reason.contains("gate 2"),
+            "reason must name the gate: {:?}",
+            fix_rows[0].reason
+        );
+
+        // Task 2.11: the rollback ref tag must NOT exist — gate 4 is past
+        // gate 2, so it never ran.
+        let tag_check = StdCommand::new("git")
+            .args(["rev-parse", "--verify", "--quiet", "aotf/rollback/low-conf"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(
+            !tag_check.status.success(),
+            "rollback tag must NOT exist when gate 2 blocks (gate 4 never ran)"
         );
     }
 
