@@ -22,9 +22,7 @@
 //! aotf-cli fix engine, so [`record`] always passes `None` — FR-106
 //! wires the populating side.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use aotf_core_types::ActionTier;
+use aotf_core_types::{ActionTier, now_micros};
 use aotf_storage::{AuditDecision, NewAuditEntry, Storage};
 
 /// `reason` prefix that distinguishes fix-engine rows from diagnose rows.
@@ -42,32 +40,21 @@ pub fn record(
     reason: &str,
     payload: serde_json::Value,
 ) {
-    let entry = NewAuditEntry {
-        finding_id: finding_id.into(),
+    // FR-66 IRREVERSIBLE consent fields default to None via
+    // `NewAuditEntry::new`; no IRREVERSIBLE attempt currently reaches
+    // here (gatekeeper policy denies first). FR-106 will route consent
+    // tokens through and chain `.with_irreversible_consent(...)`.
+    let entry = NewAuditEntry::new(
+        finding_id,
         tier,
         decision,
-        reason: format!("{FIX_REASON_PREFIX} {reason}"),
-        created_micros: now_micros(),
+        format!("{FIX_REASON_PREFIX} {reason}"),
+        now_micros(),
         payload,
-        // FR-66 IRREVERSIBLE consent fields. Walking-skeleton: always
-        // None because no IRREVERSIBLE attempt currently reaches here
-        // (gatekeeper policy denies first). FR-106 will route consent
-        // tokens through and populate these.
-        approver: None,
-        approver_reason: None,
-        consent_token_id: None,
-        assertion_hash: None,
-    };
+    );
     if let Err(e) = storage.append(entry) {
         tracing::warn!(error = %e, finding_id = %finding_id, "fix audit write failed");
     }
-}
-
-fn now_micros() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as i64)
-        .unwrap_or(0)
 }
 
 /// Convenience for the gate-fail path: record one DENY row tagged with

@@ -14,18 +14,14 @@ use serde_json::json;
 use tempfile::tempdir;
 
 fn entry(finding_id: &str, tier: ActionTier, decision: AuditDecision) -> NewAuditEntry {
-    NewAuditEntry {
-        finding_id: finding_id.into(),
+    NewAuditEntry::new(
+        finding_id,
         tier,
         decision,
-        reason: "test".into(),
-        created_micros: 0,
-        payload: json!({"src": "test"}),
-        approver: None,
-        approver_reason: None,
-        consent_token_id: None,
-        assertion_hash: None,
-    }
+        "test",
+        0,
+        json!({"src": "test"}),
+    )
 }
 
 #[test]

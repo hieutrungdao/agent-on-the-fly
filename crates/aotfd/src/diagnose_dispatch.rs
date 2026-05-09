@@ -16,9 +16,7 @@
 //! Phase 3 dogfood scenarios can exercise the full daemon path without a
 //! real `claude-code` binary on PATH.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use aotf_core_types::{ActionTier, Finding};
+use aotf_core_types::{ActionTier, Finding, now_micros};
 use aotf_diagnose::claude_code::ClaudeCodeDriver;
 use aotf_diagnose::mock::MockDriver;
 use aotf_diagnose::{BackendDriver, DiagnoseError, DiagnosisOutput, compute_confidence};
@@ -75,18 +73,14 @@ pub async fn dispatch_diagnose<D: BackendDriver>(driver: &D, storage: &Storage, 
                 "diagnosis": output,
                 "confidence": confidence,
             });
-            let entry = NewAuditEntry {
-                finding_id: finding.id.0.clone(),
-                tier: ActionTier::Draft,
-                decision: AuditDecision::Allow,
-                reason: format!("diagnose: {}", output.summary),
-                created_micros: now_micros(),
+            let entry = NewAuditEntry::new(
+                finding.id.0.clone(),
+                ActionTier::Draft,
+                AuditDecision::Allow,
+                format!("diagnose: {}", output.summary),
+                now_micros(),
                 payload,
-                approver: None,
-                approver_reason: None,
-                consent_token_id: None,
-                assertion_hash: None,
-            };
+            );
             if let Err(e) = storage.append(entry) {
                 tracing::warn!(error = %e, finding = %finding.id, "audit append (diagnose) failed");
             }
@@ -118,13 +112,6 @@ fn walking_skeleton_confidence(output: &DiagnosisOutput) -> f64 {
         0.0
     };
     compute_confidence(1.0, 0.0, diff_complexity)
-}
-
-fn now_micros() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

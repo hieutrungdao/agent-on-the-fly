@@ -40,18 +40,14 @@ fn main() {
 
     for i in 0..count {
         let id = storage
-            .append(NewAuditEntry {
-                finding_id: format!("durability-{i:04}"),
-                tier: ActionTier::Draft,
-                decision: AuditDecision::Allow,
-                reason: "durability writer".into(),
-                created_micros: i as i64,
-                payload: json!({"i": i}),
-                approver: None,
-                approver_reason: None,
-                consent_token_id: None,
-                assertion_hash: None,
-            })
+            .append(NewAuditEntry::new(
+                format!("durability-{i:04}"),
+                ActionTier::Draft,
+                AuditDecision::Allow,
+                "durability writer",
+                i as i64,
+                json!({"i": i}),
+            ))
             .expect("append");
         writeln!(handle, "{id}").expect("write stdout");
         handle.flush().expect("flush stdout");

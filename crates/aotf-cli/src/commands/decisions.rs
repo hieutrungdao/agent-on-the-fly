@@ -17,9 +17,10 @@
 //! match.
 
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use aotf_core_types::now_micros;
 use aotf_storage::{AuditEntry, Storage};
 
 use crate::paths;
@@ -117,13 +118,6 @@ fn ellipsize(s: &str, max: usize) -> String {
     format!("{head}…")
 }
 
-fn now_micros() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as i64)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,18 +143,14 @@ mod tests {
     }
 
     fn seed(s: &Storage, finding_id: &str, reason: &str, micros: i64, conf: f64) {
-        s.append(NewAuditEntry {
-            finding_id: finding_id.into(),
-            tier: ActionTier::Draft,
-            decision: AuditDecision::Allow,
-            reason: reason.into(),
-            created_micros: micros,
-            payload: json!({"confidence": conf}),
-            approver: None,
-            approver_reason: None,
-            consent_token_id: None,
-            assertion_hash: None,
-        })
+        s.append(NewAuditEntry::new(
+            finding_id,
+            ActionTier::Draft,
+            AuditDecision::Allow,
+            reason,
+            micros,
+            json!({"confidence": conf}),
+        ))
         .unwrap();
     }
 

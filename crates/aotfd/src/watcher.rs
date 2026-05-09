@@ -10,10 +10,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use aotf_core_types::{ActionTier, Finding, FindingId, FindingSource};
+use aotf_core_types::{ActionTier, Finding, FindingId, FindingSource, now_micros};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// Build a [`Finding`] for a file-system event at `path`.
@@ -35,13 +34,6 @@ pub fn make_finding(path: &Path) -> Finding {
         lamport: 0,
         confidence: 0.0,
     }
-}
-
-fn now_micros() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as i64)
-        .unwrap_or(0)
 }
 
 /// Spawn a recommended-platform watcher on `dir`, sending one [`Finding`]

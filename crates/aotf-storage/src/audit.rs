@@ -65,6 +65,32 @@ pub struct NewAuditEntry {
 }
 
 impl NewAuditEntry {
+    /// Build a non-IRREVERSIBLE audit entry. The four FR-66 consent
+    /// fields default to `None`; callers crossing the IRREVERSIBLE
+    /// boundary chain [`Self::with_irreversible_consent`] to populate
+    /// them once the FR-106 consent-token flow succeeds.
+    pub fn new(
+        finding_id: impl Into<String>,
+        tier: ActionTier,
+        decision: AuditDecision,
+        reason: impl Into<String>,
+        created_micros: i64,
+        payload: serde_json::Value,
+    ) -> Self {
+        Self {
+            finding_id: finding_id.into(),
+            tier,
+            decision,
+            reason: reason.into(),
+            created_micros,
+            payload,
+            approver: None,
+            approver_reason: None,
+            consent_token_id: None,
+            assertion_hash: None,
+        }
+    }
+
     /// Attach the four FR-66 IRREVERSIBLE-tier consent fields. The base
     /// entry is built normally with the consent fields left at `None`;
     /// callers entering an IRREVERSIBLE action chain `with_irreversible_consent`

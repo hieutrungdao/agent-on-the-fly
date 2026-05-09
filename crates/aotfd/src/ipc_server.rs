@@ -122,18 +122,14 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("audit.db");
         let s = Storage::open(&path).unwrap();
-        s.append(NewAuditEntry {
-            finding_id: "seed".into(),
-            tier: ActionTier::Draft,
-            decision: AuditDecision::Allow,
-            reason: "test seed".into(),
-            created_micros: 1,
-            payload: json!({}),
-            approver: None,
-            approver_reason: None,
-            consent_token_id: None,
-            assertion_hash: None,
-        })
+        s.append(NewAuditEntry::new(
+            "seed",
+            ActionTier::Draft,
+            AuditDecision::Allow,
+            "test seed",
+            1,
+            json!({}),
+        ))
         .unwrap();
         drop(s);
         (dir, path)

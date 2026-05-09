@@ -13,10 +13,9 @@
 //! `aotf fix` and `aotf rollback` paths share a single source of truth.
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use aotf_core_types::ActionTier;
+use aotf_core_types::{ActionTier, now_micros};
 use aotf_storage::{AuditDecision, NewAuditEntry, Storage};
 use serde_json::json;
 
@@ -60,26 +59,15 @@ fn write_audit_row(runtime_dir: &Path, finding_id: &str, tag: &str) -> Result<()
     let db_path = paths::audit_db(runtime_dir);
     let storage = Storage::open(&db_path)
         .with_context(|| format!("open audit db {db_path:?} for rollback row"))?;
-    storage.append(NewAuditEntry {
-        finding_id: finding_id.into(),
-        tier: ActionTier::ExecuteReversible,
-        decision: AuditDecision::Allow,
-        reason: format!("{ROLLBACK_REASON_PREFIX} reset to {tag}"),
-        created_micros: now_micros(),
-        payload: json!({"phase": "manual-rollback", "rollback_tag": tag}),
-        approver: None,
-        approver_reason: None,
-        consent_token_id: None,
-        assertion_hash: None,
-    })?;
+    storage.append(NewAuditEntry::new(
+        finding_id,
+        ActionTier::ExecuteReversible,
+        AuditDecision::Allow,
+        format!("{ROLLBACK_REASON_PREFIX} reset to {tag}"),
+        now_micros(),
+        json!({"phase": "manual-rollback", "rollback_tag": tag}),
+    ))?;
     Ok(())
-}
-
-fn now_micros() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

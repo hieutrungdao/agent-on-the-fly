@@ -122,18 +122,14 @@ mod tests {
 
     fn seed(storage: &Storage, finding_id: &str, summary: &str) -> u64 {
         storage
-            .append(NewAuditEntry {
-                finding_id: finding_id.into(),
-                tier: ActionTier::Draft,
-                decision: AuditDecision::Allow,
-                reason: summary.into(),
-                created_micros: 12345,
-                payload: json!({"hint": "from-test"}),
-                approver: None,
-                approver_reason: None,
-                consent_token_id: None,
-                assertion_hash: None,
-            })
+            .append(NewAuditEntry::new(
+                finding_id,
+                ActionTier::Draft,
+                AuditDecision::Allow,
+                summary,
+                12345,
+                json!({"hint": "from-test"}),
+            ))
             .unwrap()
     }
 

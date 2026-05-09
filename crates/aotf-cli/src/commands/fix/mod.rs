@@ -83,14 +83,23 @@ pub fn run_in(
     finding_id: &str,
     opts: FixOptions,
 ) -> Result<()> {
-    let decision = load_latest_decision(runtime_dir, finding_id)?;
-
-    // Open the audit DB up front so gate-fail audits have somewhere
-    // to write. (gatekeeper holds its own writer for diagnose rows;
-    // SQLite WAL handles concurrent appenders.)
+    // Bail with a user-friendly message before `Storage::open` would
+    // silently create an empty DB; without this the user sees an
+    // opaque "no diagnose audit row" instead of the actionable hint
+    // to run `aotf watch` first.
     let audit_db = paths::audit_db(runtime_dir);
+    if !audit_db.exists() {
+        bail!(
+            "no audit db at {} — run `aotf watch` to produce findings first",
+            audit_db.display()
+        );
+    }
+    // Open read-write once and reuse the handle for both the
+    // load-latest-decision lookup and the gate/outcome audit writes.
+    // SQLite WAL handles concurrent appenders alongside the gatekeeper.
     let storage = Storage::open(&audit_db)
         .with_context(|| format!("open audit db {audit_db:?} for fix outcome"))?;
+    let decision = load_latest_decision(&storage, finding_id)?;
 
     gates::gate_diff_preview(&decision.diagnosis, opts.non_interactive).inspect_err(|e| {
         audit::record_gate_failure(
@@ -269,16 +278,7 @@ pub struct LoadedDecision {
 /// out both the embedded [`DiagnosisOutput`] and the confidence value.
 /// Mirrors the structure `dispatch_diagnose` writes: reason prefix
 /// `"diagnose:"`, payload `{diagnosis, confidence}`.
-fn load_latest_decision(runtime_dir: &Path, finding_id: &str) -> Result<LoadedDecision> {
-    let db_path = paths::audit_db(runtime_dir);
-    if !db_path.exists() {
-        bail!(
-            "no audit db at {} — run `aotf watch` to produce findings first",
-            db_path.display()
-        );
-    }
-    let storage = Storage::open_read_only(&db_path)
-        .with_context(|| format!("open audit db {db_path:?} read-only"))?;
+fn load_latest_decision(storage: &Storage, finding_id: &str) -> Result<LoadedDecision> {
     let entries = storage.list(None).context("list audit entries")?;
 
     let entry = entries
@@ -404,18 +404,14 @@ mod tests {
             })
         };
         storage
-            .append(NewAuditEntry {
-                finding_id: finding_id.into(),
-                tier: ActionTier::Draft,
-                decision: AuditDecision::Allow,
-                reason: "diagnose: seeded".into(),
-                created_micros: 1,
-                payload: json!({"diagnosis": diagnosis, "confidence": confidence}),
-                approver: None,
-                approver_reason: None,
-                consent_token_id: None,
-                assertion_hash: None,
-            })
+            .append(NewAuditEntry::new(
+                finding_id,
+                ActionTier::Draft,
+                AuditDecision::Allow,
+                "diagnose: seeded",
+                1,
+                json!({"diagnosis": diagnosis, "confidence": confidence}),
+            ))
             .unwrap();
     }
 
@@ -676,13 +672,13 @@ mod tests {
              new file mode 100644\n--- /dev/null\n+++ b/src/y.rs\n@@ -0,0 +1 @@\n+c\n";
         let storage = Storage::open(paths::audit_db(runtime.path())).unwrap();
         storage
-            .append(NewAuditEntry {
-                finding_id: "multi".into(),
-                tier: ActionTier::Draft,
-                decision: AuditDecision::Allow,
-                reason: "diagnose: multi-file".into(),
-                created_micros: 1,
-                payload: json!({
+            .append(NewAuditEntry::new(
+                "multi",
+                ActionTier::Draft,
+                AuditDecision::Allow,
+                "diagnose: multi-file",
+                1,
+                json!({
                     "diagnosis": {
                         "file": "src/x.rs",
                         "line": 1,
@@ -692,11 +688,7 @@ mod tests {
                     },
                     "confidence": 0.95,
                 }),
-                approver: None,
-                approver_reason: None,
-                consent_token_id: None,
-                assertion_hash: None,
-            })
+            ))
             .unwrap();
         drop(storage);
 
@@ -755,13 +747,13 @@ mod tests {
         // committed `a\n` in src/x.rs — `git apply` will reject it.
         let storage = Storage::open(paths::audit_db(runtime.path())).unwrap();
         storage
-            .append(NewAuditEntry {
-                finding_id: "fail-fix".into(),
-                tier: ActionTier::Draft,
-                decision: AuditDecision::Allow,
-                reason: "diagnose: bad fix".into(),
-                created_micros: 1,
-                payload: json!({
+            .append(NewAuditEntry::new(
+                "fail-fix",
+                ActionTier::Draft,
+                AuditDecision::Allow,
+                "diagnose: bad fix",
+                1,
+                json!({
                     "diagnosis": {
                         "file": "src/x.rs",
                         "line": 1,
@@ -771,11 +763,7 @@ mod tests {
                     },
                     "confidence": 0.9,
                 }),
-                approver: None,
-                approver_reason: None,
-                consent_token_id: None,
-                assertion_hash: None,
-            })
+            ))
             .unwrap();
 
         let err = run_in(

@@ -72,26 +72,20 @@ pub fn process_line(line: &str, storage: &Storage) -> JsonRpcResponse {
             "method": methods::GATE_EVALUATE,
             "reasonHint": params.reason_hint,
         });
-        let entry = NewAuditEntry {
-            finding_id: params.finding_id.unwrap_or_else(|| "-".into()),
-            tier: decision.tier,
-            decision: audit_decision,
-            reason: decision.reason.clone(),
-            created_micros: std::time::SystemTime::now()
+        // FR-66 consent fields default None via `NewAuditEntry::new`; the
+        // walking-skeleton gatekeeper denies IRREVERSIBLE before reaching
+        // here, so the populated path is unreachable until FR-106 lands.
+        let entry = NewAuditEntry::new(
+            params.finding_id.unwrap_or_else(|| "-".into()),
+            decision.tier,
+            audit_decision,
+            decision.reason.clone(),
+            std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_micros() as i64)
                 .unwrap_or(0),
             payload,
-            // FR-66 IRREVERSIBLE-tier consent fields. The walking-skeleton
-            // gatekeeper denies IRREVERSIBLE before reaching here, so these
-            // are always None on the path that audits a denied attempt.
-            // FR-106 wiring will populate them when an IRREVERSIBLE action
-            // is allowed.
-            approver: None,
-            approver_reason: None,
-            consent_token_id: None,
-            assertion_hash: None,
-        };
+        );
         if let Err(e) = storage.append(entry) {
             return JsonRpcResponse::failure(
                 JsonRpcError::new(error_codes::INTERNAL_ERROR, format!("audit append: {e}")),
