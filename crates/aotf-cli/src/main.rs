@@ -143,7 +143,7 @@ fn main() -> Result<()> {
             pre_push,
             finding_id,
         } => commands::diagnose::run(&runtime, pre_push, finding_id),
-        Command::Rollback { finding_id } => commands::rollback::run(&finding_id),
+        Command::Rollback { finding_id } => commands::rollback::run(&runtime, &finding_id),
         Command::Doctor => commands::doctor::run(&runtime),
     }
 }

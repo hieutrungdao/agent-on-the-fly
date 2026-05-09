@@ -344,7 +344,49 @@ JSON
 
   log "Scenario E: PASS"
 }
-scenario_f() { log "Scenario F: PENDING (Phase 3 task 3.7)"; }
+scenario_f() {
+  log "Scenario F: aotf rollback after Scenario D"
+  cd "$TMPDIR_PATH"
+
+  # Scenario D's tag points at the commit *before* D's apply (i.e., the
+  # commit that contained Cargo.toml + empty lib.rs + src/feature_d.rs="a").
+  # Scenario E moved HEAD past it (lib.rs commit), so rollback to D's
+  # tag is a real reset.
+  local finding_id_d="019e0d00-0000-7000-8000-d0000000000d"
+  local d_tag="aotf/rollback/$finding_id_d"
+  local d_target_sha
+  d_target_sha="$(git rev-parse "$d_tag")" \
+    || fail "$d_tag must exist (created in scenario D)"
+
+  # Run aotf rollback
+  local output
+  output="$("$AOTF" rollback "$finding_id_d" 2>&1)" \
+    || fail "aotf rollback exited non-zero: $output"
+  printf '%s\n' "$output" | grep -q "rolled back" \
+    || fail "rollback didn't print 'rolled back': $output"
+
+  # HEAD must equal D's tag target.
+  local post_head
+  post_head="$(git rev-parse HEAD)"
+  [[ "$post_head" == "$d_target_sha" ]] \
+    || fail "HEAD not reset to D's tag: expected $d_target_sha, got $post_head"
+
+  # src/feature_d.rs back to "a" (D-commit content).
+  local body
+  body="$(cat src/feature_d.rs)"
+  [[ "$body" == "a" ]] \
+    || fail "src/feature_d.rs not reset; got: $body"
+
+  # Audit log: one rollback row for D's finding id.
+  local rb_count
+  rb_count="$(sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+    "SELECT COUNT(*) FROM audit_entry \
+     WHERE reason LIKE 'rollback:%' AND finding_id='$finding_id_d'")"
+  [[ "$rb_count" == "1" ]] \
+    || fail "expected 1 rollback audit row for $finding_id_d, got $rb_count"
+
+  log "Scenario F: PASS"
+}
 scenario_g() { log "Scenario G: PENDING (Phase 3 task 3.8)"; }
 
 # ---------------------------------------------------------------------------
