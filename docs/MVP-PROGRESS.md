@@ -54,7 +54,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 
 ## Phase 2 — Five-gate fix engine (FR-23–27, FR-29, FR-33)
 
-- [ ] **2.1** `crates/aotf-cli/src/fix/mod.rs`: orchestration entry point.
+- [x] **2.1** `crates/aotf-cli/src/fix/mod.rs`: orchestration entry point. *(Scaffold lives at `crates/aotf-cli/src/commands/fix/mod.rs` to keep alongside other CLI subcommands; tasks 2.2–2.10 add submodule files.)*
 - [ ] **2.2** Gate 1 — diff preview: render `suggested_diff` to stdout (or stream); require `--yes`/`--non-interactive` (FR-23, FR-30, FR-31).
 - [ ] **2.3** Gate 2 — confidence floor: read `min_confidence` from `~/.aotf/config.toml` (default 0.7); block when `decision.confidence < threshold` unless `--override-confidence` (FR-24).
 - [ ] **2.4** Gate 3 — blast radius: parse the diff; count distinct files; default cap = 1; multi-file requires `--override-blast-radius`; multi-file path also escalates the gatekeeper-tier from `EXECUTE_REVERSIBLE` to `EXECUTE_IRREVERSIBLE` (which the walking-skeleton policy denies — correct behavior for the wedge) (FR-25).
