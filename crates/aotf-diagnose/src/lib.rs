@@ -8,6 +8,9 @@
 //! (`MockDriver`) and 1.5 (`ClaudeCodeDriver`); the [`DiagnosisOutput`]
 //! struct fields land in task 1.3.
 
+#[cfg(any(test, feature = "mock"))]
+pub mod mock;
+
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;

@@ -8,6 +8,11 @@ authors.workspace = true
 repository.workspace = true
 description = "AOTF AI diagnosis subprocess wrapper (BackendDriver trait + drivers)."
 
+[features]
+# Compile the in-process MockDriver. Tests always see it (#[cfg(test)] half
+# of the gate); other crates opt in via `aotf-diagnose = { features = ["mock"] }`.
+mock = []
+
 [dependencies]
 aotf-core-types = { workspace = true }
 serde = { workspace = true }
@@ -15,3 +20,4 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+tokio = { workspace = true }
