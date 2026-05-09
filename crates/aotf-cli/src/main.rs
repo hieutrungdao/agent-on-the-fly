@@ -131,6 +131,7 @@ fn main() -> Result<()> {
                 non_interactive,
                 override_confidence,
                 override_blast_radius,
+                verify_command: None,
             },
         ),
         Command::Diagnose {

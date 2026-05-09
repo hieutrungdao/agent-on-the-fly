@@ -25,6 +25,7 @@
 
 pub mod apply;
 pub mod gates;
+pub mod verify;
 
 use std::path::Path;
 
@@ -54,6 +55,11 @@ pub struct FixOptions {
     /// walking-skeleton policy that always denies, so the override only
     /// matters once FR-106 lands.
     pub override_blast_radius: bool,
+    /// Override the post-apply verify command. `None` means use
+    /// `verify::DEFAULT_VERIFY_COMMAND` (`cargo build && cargo test`).
+    /// Tests pass `Some("true")` / `Some("false")` to pin verify
+    /// outcome deterministically without spawning real cargo.
+    pub verify_command: Option<String>,
 }
 
 /// Public CLI entry point: discover the working git repo from the
@@ -100,15 +106,32 @@ pub fn run_in(
 
     // Apply the patch. On failure, clean up the rollback tag so a stale
     // `aotf/rollback/<finding-id>` doesn't outlive a fix that never
-    // committed anything. Apply success drops through to the queued
-    // verify + audit bail.
+    // committed anything.
     if let Err(e) = apply::apply_patch(repo_dir, diff) {
         let _ = apply::delete_rollback_tag(repo_dir, &rollback_tag);
         return Err(e);
     }
 
+    // Post-apply verification (FR-33). On failure, auto-rollback to the
+    // tag, then propagate the verify error so the user sees what broke.
+    let verify_command = opts
+        .verify_command
+        .as_deref()
+        .unwrap_or(verify::DEFAULT_VERIFY_COMMAND);
+    if let Err(verify_err) = verify::verify_with_command(repo_dir, verify_command) {
+        if let Err(rollback_err) = verify::rollback_to_tag(repo_dir, &rollback_tag) {
+            // Both failed — the working tree is in an unknown state.
+            // Surface BOTH errors so the user knows manual intervention is needed.
+            bail!(
+                "verify failed AND auto-rollback failed; manual intervention required: \
+                 verify={verify_err}; rollback={rollback_err}"
+            );
+        }
+        return Err(verify_err.context("auto-rolled back to pre-apply state"));
+    }
+
     bail!(
-        "fix verify + auto-rollback + audit queued in MVP-PROGRESS.md tasks 2.8–2.10 \
+        "fix audit write queued in MVP-PROGRESS.md task 2.10 \
          (finding={finding_id} files={file_count} \
          tier={tier} rollback_tag={rollback_tag})",
         tier = escalated_tier.as_wire_str(),
@@ -307,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn run_with_diff_high_confidence_non_interactive_advances_past_apply() {
+    fn run_with_diff_high_confidence_non_interactive_advances_past_verify() {
         let runtime = tempdir().unwrap();
         let repo = init_repo();
         seed_diagnose_row(runtime.path(), "fix-me", true, 0.85);
@@ -317,15 +340,16 @@ mod tests {
             "fix-me",
             FixOptions {
                 non_interactive: true,
+                verify_command: Some("true".into()),
                 ..Default::default()
             },
         )
         .unwrap_err();
-        // Gates 1-4 pass; we hit the "gate 5 + apply queued" bail.
+        // Gates 1-5 + apply + verify all pass; we hit the audit-write bail.
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.8"),
-            "should reach the 'queued' bail after gates 1-4: {msg}"
+            msg.contains("queued") && msg.contains("2.10"),
+            "should reach the audit-write bail: {msg}"
         );
         assert!(
             msg.contains("rollback_tag=aotf/rollback/fix-me"),
@@ -371,15 +395,48 @@ mod tests {
             FixOptions {
                 non_interactive: true,
                 override_confidence: true,
+                verify_command: Some("true".into()),
                 ..Default::default()
             },
         )
         .unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.8"),
+            msg.contains("queued") && msg.contains("2.10"),
             "override must let gate 2 pass even at confidence=0.0: {msg}"
         );
+    }
+
+    #[test]
+    fn verify_failure_auto_rolls_back_and_propagates_error() {
+        // Apply succeeds (the diff matches the seeded src/x.rs); verify
+        // is forced to fail; auto-rollback resets the working tree to
+        // pre-apply state and the verify error is propagated.
+        let runtime = tempdir().unwrap();
+        let repo = init_repo();
+        seed_diagnose_row(runtime.path(), "verify-fails", true, 0.85);
+
+        let err = run_in(
+            runtime.path(),
+            repo.path(),
+            "verify-fails",
+            FixOptions {
+                non_interactive: true,
+                verify_command: Some("false".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(
+            msg.contains("auto-rolled back") || msg.contains("verify"),
+            "must surface verify failure: {msg}"
+        );
+
+        // FR-33: working tree restored to pre-apply state.
+        let body = std::fs::read_to_string(repo.path().join("src/x.rs")).unwrap();
+        assert_eq!(body, "a\n", "auto-rollback must restore src/x.rs to `a`");
     }
 
     #[test]
