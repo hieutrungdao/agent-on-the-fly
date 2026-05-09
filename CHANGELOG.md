@@ -53,6 +53,12 @@ Turns AOTF from "infrastructure that audits file events" into
   `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && bash scripts/e2e_demo.sh && bun test`
   all green; `bash scripts/dogfood.sh` exits 0 with all 7 scenarios PASS;
   no stray `TODO(wedge)` markers in source.
+- **Slice B Phase 0 — Watcher abstraction & primitives:** `WatcherSource`
+  trait + `FileWatcherSource` impl behind it (no behavior change),
+  `DockerStdout` payload convention spec'd in rustdoc + `valid_docker.json`
+  round-trip fixture, `DedupCache` (BTreeMap-backed, lazy eviction) and
+  `RateLimiter` (token-bucket) primitives added to `aotfd` with no callers
+  yet — Phases 2 & 3 will wire them in.
 
 ## v0.0.2-alpha.1 — Walking Skeleton (2026-05-08)
 
