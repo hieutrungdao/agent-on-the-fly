@@ -7,4 +7,5 @@
 pub mod dedup;
 pub mod diagnose_dispatch;
 pub mod ipc_server;
+pub mod rate_limit;
 pub mod watcher;
