@@ -57,7 +57,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 - [x] **2.1** `crates/aotf-cli/src/fix/mod.rs`: orchestration entry point. *(Scaffold lives at `crates/aotf-cli/src/commands/fix/mod.rs` to keep alongside other CLI subcommands; tasks 2.2–2.10 add submodule files.)*
 - [x] **2.2** Gate 1 — diff preview: render `suggested_diff` to stdout (or stream); require `--yes`/`--non-interactive` (FR-23, FR-30, FR-31).
 - [x] **2.3** Gate 2 — confidence floor: read `min_confidence` from `~/.aotf/config.toml` (default 0.7); block when `decision.confidence < threshold` unless `--override-confidence` (FR-24).
-- [ ] **2.4** Gate 3 — blast radius: parse the diff; count distinct files; default cap = 1; multi-file requires `--override-blast-radius`; multi-file path also escalates the gatekeeper-tier from `EXECUTE_REVERSIBLE` to `EXECUTE_IRREVERSIBLE` (which the walking-skeleton policy denies — correct behavior for the wedge) (FR-25).
+- [x] **2.4** Gate 3 — blast radius: parse the diff; count distinct files; default cap = 1; multi-file requires `--override-blast-radius`; multi-file path also escalates the gatekeeper-tier from `EXECUTE_REVERSIBLE` to `EXECUTE_IRREVERSIBLE` (which the walking-skeleton policy denies — correct behavior for the wedge) (FR-25).
 - [ ] **2.5** Gate 4 — rollback ref: `git tag aotf/rollback/<finding-id>` at HEAD before applying any patch (FR-26). Cleaned up on success in Phase 4.
 - [ ] **2.6** Gate 5 — per-repo mutex: file lock at `.aotf/lock` via `fs2::FileExt::try_lock_exclusive`; second concurrent `aotf fix` must exit non-zero with "another fix in progress" (FR-27).
 - [ ] **2.7** Apply patch: `git apply` the suggested_diff; on apply failure → audit entry, no rollback tag pollution.
