@@ -72,7 +72,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 ## Phase 3 — Dogfood as a user
 
 - [x] **3.1** `scripts/dogfood.sh` scaffold mirroring `e2e_demo.sh` (mktemp, HOME isolation, trap cleanup). *(Stub committed in scaffold; Scenario A live; B–G are PENDING placeholders that print and pass until tasks 3.3–3.8 fill them in.)*
-- [ ] **3.2** Scenario A: `aotf init` → assert config.toml + `.aotf-watch/` + `.git/hooks/pre-push` all exist.
+- [x] **3.2** Scenario A: `aotf init` → assert config.toml + `.aotf-watch/` + `.git/hooks/pre-push` all exist. *(Implemented when 0.7 landed; passes under dogfood.sh.)*
 - [ ] **3.3** Scenario B: seed a tiny Rust project with an obvious bug (e.g. `let x: i32 = "string"`); start `aotfd`; trigger build; assert a Finding is emitted; assert `aotf diagnose <id>` returns a non-empty `DiagnosisOutput` (using `MockDriver` via `AOTF_BACKEND=mock` env).
 - [ ] **3.4** Scenario C: `aotf fix <id> --yes` against a low-confidence diagnosis → assert exit 1 with "confidence floor" message and `aotf audit ls` shows `DENY`.
 - [ ] **3.5** Scenario D: bump mock driver to high confidence + single-file diff; `aotf fix <id> --yes` → assert tag exists, patch applied, `cargo test` passes in seeded project, audit shows `ALLOW`.
