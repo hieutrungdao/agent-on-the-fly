@@ -458,7 +458,23 @@ mod tests {
             .collect();
         assert_eq!(fix_rows.len(), 1, "exactly one fix outcome audited");
         assert_eq!(fix_rows[0].decision, AuditDecision::Allow);
-        assert!(fix_rows[0].reason.contains("applied"));
+        assert!(
+            fix_rows[0].reason.contains("applied"),
+            "audit reason must contain 'applied': {:?}",
+            fix_rows[0].reason
+        );
+
+        // Task 2.12: tag retained on success. `aotf rollback fix-me` must
+        // remain a valid escape hatch even after the fix succeeds.
+        let tag_check = StdCommand::new("git")
+            .args(["rev-parse", "--verify", "--quiet", "aotf/rollback/fix-me"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(
+            tag_check.status.success(),
+            "rollback tag must be retained after a successful fix"
+        );
     }
 
     #[test]
