@@ -60,11 +60,21 @@ AOTFD="$REPO_ROOT/target/release/aotfd"
 # ---------------------------------------------------------------------------
 # Tempdir HOME isolation — every scenario runs in its own clean HOME so
 # the user's real ~/.aotf/ is never touched.
+#
+# Capture the original RUSTUP_HOME / CARGO_HOME paths *before* swapping
+# HOME so cargo (the fix engine's default verify command) can still find
+# the installed toolchain. Without this, cargo under HOME=$TMPDIR_PATH
+# can't locate a default toolchain and `cargo build && cargo test` fails
+# inside the dogfood verify step.
 # ---------------------------------------------------------------------------
+
+ORIGINAL_HOME="$HOME"
+export RUSTUP_HOME="${RUSTUP_HOME:-$ORIGINAL_HOME/.rustup}"
+export CARGO_HOME="${CARGO_HOME:-$ORIGINAL_HOME/.cargo}"
 
 TMPDIR_PATH="$(mktemp -d -t aotf-dogfood-XXXXXX)"
 export HOME="$TMPDIR_PATH"
-log "tmp HOME=$TMPDIR_PATH"
+log "tmp HOME=$TMPDIR_PATH (RUSTUP_HOME=$RUSTUP_HOME CARGO_HOME=$CARGO_HOME)"
 
 # ---------------------------------------------------------------------------
 # Scenario A — `aotf init` lays down config + watch dir + pre-push hook
@@ -205,7 +215,65 @@ JSON
 
   log "Scenario C: PASS"
 }
-scenario_d() { log "Scenario D: PENDING (Phase 3 task 3.5)"; }
+scenario_d() {
+  log "Scenario D: aotf fix --yes high-confidence single-file diff (success)"
+  cd "$TMPDIR_PATH"
+
+  # Seed a minimal Rust crate so the fix engine's default verify step
+  # (`cargo build && cargo test`) actually has a project to run on.
+  # Empty lib.rs means cargo test passes with 0 tests; src/feature_d.rs
+  # is the fix target — its content doesn't need to be valid Rust
+  # because lib.rs doesn't reference it.
+  cat > Cargo.toml <<'TOML'
+[package]
+name = "dogfood-d"
+version = "0.0.1"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+TOML
+  : > src/lib.rs
+  echo "a" > src/feature_d.rs
+  git add Cargo.toml src/lib.rs src/feature_d.rs >/dev/null
+  git commit -q -m "seed dogfood-d crate"
+
+  # Seed a diagnose row: confidence 0.9, single-file diff that turns
+  # `a` into `fixed` in src/feature_d.rs.
+  local finding_id_d="019e0d00-0000-7000-8000-d0000000000d"
+  local payload_d
+  payload_d="$(cat <<'JSON'
+{"diagnosis":{"file":"src/feature_d.rs","line":1,"summary":"high conf seed","suggestedDiff":"--- a/src/feature_d.rs\n+++ b/src/feature_d.rs\n@@ -1 +1 @@\n-a\n+fixed\n","reasoning":"good"},"confidence":0.9}
+JSON
+)"
+  sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+    "INSERT INTO audit_entry(finding_id, tier, decision, reason, created_micros, payload_json) \
+     VALUES('$finding_id_d', 'DRAFT', 'ALLOW', 'diagnose: high-conf seed', 200, '$payload_d')"
+
+  # Run aotf fix --yes; expect zero exit, file modified, tag retained,
+  # audit ALLOW row written. The default verify command runs cargo
+  # build + cargo test against the seeded crate above.
+  local output
+  output="$("$AOTF" fix "$finding_id_d" --yes 2>&1)" \
+    || fail "aotf fix should have succeeded; output: $output"
+
+  local body
+  body="$(cat src/feature_d.rs)"
+  [[ "$body" == "fixed" ]] \
+    || fail "expected src/feature_d.rs == 'fixed', got: $body"
+
+  git rev-parse --verify --quiet "aotf/rollback/$finding_id_d" >/dev/null \
+    || fail "rollback tag must be retained on success"
+
+  local allow_count
+  allow_count="$(sqlite3 "$TMPDIR_PATH/.aotf/run/audit.db" \
+    "SELECT COUNT(*) FROM audit_entry \
+     WHERE reason LIKE 'fix:%' AND decision='ALLOW' AND finding_id='$finding_id_d'")"
+  [[ "$allow_count" == "1" ]] \
+    || fail "expected 1 fix ALLOW row for $finding_id_d, got $allow_count"
+
+  log "Scenario D: PASS"
+}
 scenario_e() { log "Scenario E: PENDING (Phase 3 task 3.6)"; }
 scenario_f() { log "Scenario F: PENDING (Phase 3 task 3.7)"; }
 scenario_g() { log "Scenario G: PENDING (Phase 3 task 3.8)"; }
