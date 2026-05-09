@@ -23,9 +23,15 @@
 //! anyone discovering the command via `aotf --help` learns what to expect
 //! and where the work is queued.
 
+pub mod gates;
+
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use aotf_diagnose::DiagnosisOutput;
+use aotf_storage::Storage;
+
+use crate::paths;
 
 /// CLI-side options for `aotf fix`. Each `--override-*` flag corresponds
 /// to a specific gate; gate functions interpret these once they land.
@@ -45,37 +51,154 @@ pub struct FixOptions {
     pub override_blast_radius: bool,
 }
 
-/// Orchestration entry point. Tasks 2.2–2.10 fill in the body; today this
-/// bails with the parsed options echoed back so callers get precise
-/// feedback rather than a silent no-op (and so the FixOptions fields
-/// are load-bearing under -D dead_code while the gates are still queued).
-pub fn run(_runtime_dir: &Path, finding_id: &str, opts: FixOptions) -> Result<()> {
+/// Orchestration entry point. Loads the most recent diagnosis for the
+/// finding and runs gate 1; gates 2–5 + apply + verify + audit land
+/// incrementally per MVP-PROGRESS.md tasks 2.3–2.10.
+pub fn run(runtime_dir: &Path, finding_id: &str, opts: FixOptions) -> Result<()> {
+    let diagnosis = load_latest_diagnosis(runtime_dir, finding_id)?;
+
+    gates::gate_diff_preview(&diagnosis, opts.non_interactive)?;
+
     bail!(
-        "aotf fix is scaffolded but not yet wired \
-         (finding={finding_id} non_interactive={ni} override_confidence={oc} override_blast_radius={obr}); \
-         the five gates land incrementally per MVP-PROGRESS.md tasks 2.2–2.10",
-        ni = opts.non_interactive,
+        "fix gates 2–5 + apply + verify queued in MVP-PROGRESS.md tasks 2.3–2.10 \
+         (finding={finding_id} override_confidence={oc} override_blast_radius={obr})",
         oc = opts.override_confidence,
         obr = opts.override_blast_radius,
     )
 }
 
+/// Look up the most recent decision-log row for `finding_id` and decode
+/// its embedded [`DiagnosisOutput`] payload. Mirrors the structure
+/// `dispatch_diagnose` writes: `payload.diagnosis = DiagnosisOutput`,
+/// `reason` starts with `"diagnose:"`.
+fn load_latest_diagnosis(runtime_dir: &Path, finding_id: &str) -> Result<DiagnosisOutput> {
+    let db_path = paths::audit_db(runtime_dir);
+    if !db_path.exists() {
+        bail!(
+            "no audit db at {} — run `aotf watch` to produce findings first",
+            db_path.display()
+        );
+    }
+    let storage = Storage::open_read_only(&db_path)
+        .with_context(|| format!("open audit db {db_path:?} read-only"))?;
+    let entries = storage.list(None).context("list audit entries")?;
+
+    let entry = entries
+        .iter()
+        .rev() // newest-first lookup; Storage::list returns ascending id
+        .find(|e| e.finding_id == finding_id && e.reason.starts_with("diagnose:"))
+        .ok_or_else(|| {
+            anyhow!(
+                "no diagnose audit row found for finding {finding_id}; \
+                 run `aotf diagnose {finding_id}` first"
+            )
+        })?;
+
+    let value = entry
+        .payload
+        .get("diagnosis")
+        .ok_or_else(|| anyhow!("audit row {} has no payload.diagnosis", entry.id))?;
+    serde_json::from_value(value.clone())
+        .with_context(|| format!("decode payload.diagnosis on audit row {}", entry.id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+
+    use aotf_core_types::ActionTier;
+    use aotf_storage::{AuditDecision, NewAuditEntry, Storage};
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    fn seed_diagnose_row(runtime_dir: &Path, finding_id: &str, with_diff: bool) {
+        let storage = Storage::open(paths::audit_db(runtime_dir)).unwrap();
+        let diagnosis = if with_diff {
+            json!({
+                "file": "src/x.rs",
+                "line": 7,
+                "summary": "wrong type",
+                "suggestedDiff": "@@ -1 +1 @@\n-a\n+b\n",
+                "reasoning": "compiler said so",
+            })
+        } else {
+            json!({
+                "file": "src/x.rs",
+                "line": 7,
+                "summary": "wrong type",
+                "reasoning": "compiler said so",
+            })
+        };
+        storage
+            .append(NewAuditEntry {
+                finding_id: finding_id.into(),
+                tier: ActionTier::Draft,
+                decision: AuditDecision::Allow,
+                reason: "diagnose: seeded".into(),
+                created_micros: 1,
+                payload: json!({"diagnosis": diagnosis, "confidence": 0.5}),
+                approver: None,
+                approver_reason: None,
+                consent_token_id: None,
+                assertion_hash: None,
+            })
+            .unwrap();
+    }
 
     #[test]
-    fn run_bails_with_finding_id_in_message() {
-        let err = run(&PathBuf::from("/tmp"), "019e-test", FixOptions::default()).unwrap_err();
+    fn run_bails_when_no_audit_db_exists() {
+        let dir = tempdir().unwrap();
+        let err = run(dir.path(), "019e-test", FixOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("no audit db"));
+    }
+
+    #[test]
+    fn run_bails_when_no_diagnose_row_for_finding() {
+        let dir = tempdir().unwrap();
+        // Create the DB but seed a row for a different finding id.
+        seed_diagnose_row(dir.path(), "other-id", true);
+        let err = run(dir.path(), "missing-id", FixOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("no diagnose audit row"));
+    }
+
+    #[test]
+    fn run_with_diff_and_non_interactive_advances_past_gate_one() {
+        let dir = tempdir().unwrap();
+        seed_diagnose_row(dir.path(), "fix-me", true);
+        let err = run(
+            dir.path(),
+            "fix-me",
+            FixOptions {
+                non_interactive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        // Gate 1 passes; we hit the "gates 2-5 queued" bail.
         let msg = err.to_string();
         assert!(
-            msg.contains("019e-test"),
-            "finding id should be echoed: {msg}"
+            msg.contains("queued") && msg.contains("2.3"),
+            "should reach the 'queued' bail after gate 1: {msg}"
         );
+    }
+
+    #[test]
+    fn run_with_diff_but_interactive_blocks_at_gate_one() {
+        let dir = tempdir().unwrap();
+        seed_diagnose_row(dir.path(), "fix-me", true);
+        let err = run(
+            dir.path(),
+            "fix-me",
+            FixOptions {
+                non_interactive: false,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        let msg = err.to_string();
         assert!(
-            msg.contains("2.2") && msg.contains("2.10"),
-            "message should point at the queued tasks: {msg}"
+            msg.contains("--non-interactive"),
+            "gate 1 should ask for --non-interactive: {msg}"
         );
     }
 }
