@@ -79,7 +79,7 @@ must be `[x]` AND `bash scripts/dogfood.sh` must exit 0 on a fresh tempdir.
 - [x] **3.6** Scenario E: same as D but mock returns a diff that breaks tests → assert auto-rollback, `git status` clean, HEAD unchanged, audit shows `auto-rollback`.
 - [x] **3.7** Scenario F: `aotf rollback <id>` after Scenario D → assert HEAD reset to tag, audit entry written.
 - [x] **3.8** Scenario G: multi-file diff → assert IRREVERSIBLE tier escalation denied at gatekeeper, audit shows `tier-escalation-deny`.
-- [ ] **3.9** Update `README.md` Quickstart to mirror Scenarios A–B (the friendliest path).
+- [x] **3.9** Update `README.md` Quickstart to mirror Scenarios A–B (the friendliest path).
 
 ## Phase 4 — Final verification & promise
 
