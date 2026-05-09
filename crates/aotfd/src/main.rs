@@ -10,8 +10,14 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
+
+/// Bound on the watcher → drain channel. Sized to absorb NFR-P07 bursts
+/// (≤1000 errors/min ≈ 17/sec sustained, with our default rate-limit of
+/// 10/sec/source); 100 is comfortable headroom before drop-on-full kicks
+/// in.
+const FINDINGS_CHANNEL_CAPACITY: usize = 100;
 
 use anyhow::{Context, Result, bail};
 use aotf_core_types::{ActionTier, Finding};
@@ -77,8 +83,9 @@ async fn main() -> Result<()> {
     // Wait for the gatekeeper socket to appear.
     wait_for_socket(&gate_socket, Duration::from_secs(5)).await?;
 
-    // Set up the watcher → mpsc channel.
-    let (findings_tx, findings_rx) = channel::<Finding>();
+    // Set up the watcher → mpsc channel. Bounded; on `Full` watchers
+    // drop-on-send and log via try_send_finding.
+    let (findings_tx, findings_rx) = sync_channel::<Finding>(FINDINGS_CHANNEL_CAPACITY);
     let _watcher = aotfd::watcher::spawn_watcher(&cli.watch_dir, findings_tx.clone())
         .with_context(|| format!("watch {:?}", cli.watch_dir))?;
     tracing::info!(dir = %cli.watch_dir.display(), "watching");

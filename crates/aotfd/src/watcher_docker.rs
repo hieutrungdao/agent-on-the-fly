@@ -25,7 +25,9 @@
 //! - Stream interrupted mid-flight → task logs and exits.
 
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::mpsc::SyncSender;
 
 use anyhow::Result;
 use aotf_core_types::{ActionTier, Finding, FindingId, FindingSource, now_micros};
@@ -34,7 +36,7 @@ use bollard::container::LogOutput;
 use bollard::query_parameters::LogsOptionsBuilder;
 use futures_util::StreamExt;
 
-use crate::watcher::{WatcherHandle, WatcherSource};
+use crate::watcher::{WatcherHandle, WatcherSource, try_send_finding};
 
 /// Default Docker daemon socket on Linux.
 pub const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
@@ -76,7 +78,7 @@ impl DockerWatcherSource {
 }
 
 impl WatcherSource for DockerWatcherSource {
-    fn spawn(self, findings_tx: Sender<Finding>) -> Result<WatcherHandle> {
+    fn spawn(self, findings_tx: SyncSender<Finding>) -> Result<WatcherHandle> {
         let handle = tokio::runtime::Handle::try_current()
             .map_err(|e| anyhow::anyhow!("DockerWatcherSource needs a Tokio runtime: {e}"))?;
         let join = handle.spawn(stream_logs_task(
@@ -98,8 +100,9 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn stream_logs_task(container_id: String, socket: PathBuf, tx: Sender<Finding>) {
-    if let Err(e) = stream_logs(&container_id, &socket, &tx).await {
+async fn stream_logs_task(container_id: String, socket: PathBuf, tx: SyncSender<Finding>) {
+    let dropped = Arc::new(AtomicU64::new(0));
+    if let Err(e) = stream_logs(&container_id, &socket, &tx, &dropped).await {
         tracing::warn!(
             container = %container_id,
             socket = %socket.display(),
@@ -112,7 +115,8 @@ async fn stream_logs_task(container_id: String, socket: PathBuf, tx: Sender<Find
 async fn stream_logs(
     container_id: &str,
     socket: &std::path::Path,
-    tx: &Sender<Finding>,
+    tx: &SyncSender<Finding>,
+    dropped: &AtomicU64,
 ) -> Result<()> {
     let docker = if socket == std::path::Path::new(DEFAULT_DOCKER_SOCKET) {
         Docker::connect_with_unix_defaults()?
@@ -150,7 +154,7 @@ async fn stream_logs(
                 continue;
             }
             let finding = make_docker_finding(container_id, stream_name, trimmed);
-            if tx.send(finding).is_err() {
+            if !try_send_finding(tx, finding, dropped) {
                 // Receiver gone; nothing to do but stop.
                 return Ok(());
             }

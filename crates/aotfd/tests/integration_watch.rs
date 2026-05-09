@@ -7,7 +7,7 @@
 //! `scripts/e2e_demo.sh`. Here we test only the watcher + Finding shape so
 //! `cargo test` stays fast and deterministic.
 
-use std::sync::mpsc::channel;
+use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
 use aotf_core_types::{ActionTier, FindingSource};
@@ -36,7 +36,7 @@ where
 #[test]
 fn watcher_emits_finding_on_file_create() {
     let dir = tempdir().unwrap();
-    let (tx, rx) = channel();
+    let (tx, rx) = sync_channel(100);
     let _watcher = watcher::spawn_watcher(dir.path(), tx).expect("spawn watcher");
 
     // Some platforms emit pre-existing-state events; let the watcher settle.
@@ -56,7 +56,7 @@ fn watcher_emits_finding_on_file_create() {
 #[test]
 fn watcher_emits_finding_on_file_modify() {
     let dir = tempdir().unwrap();
-    let (tx, rx) = channel();
+    let (tx, rx) = sync_channel(100);
     let _watcher = watcher::spawn_watcher(dir.path(), tx).expect("spawn watcher");
     std::thread::sleep(Duration::from_millis(100));
 
