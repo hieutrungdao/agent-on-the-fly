@@ -23,6 +23,7 @@
 //! anyone discovering the command via `aotf --help` learns what to expect
 //! and where the work is queued.
 
+pub mod apply;
 pub mod gates;
 
 use std::path::Path;
@@ -97,8 +98,17 @@ pub fn run_in(
     // is mid-apply.
     let _lock_guard = gates::gate_repo_mutex(repo_dir)?;
 
+    // Apply the patch. On failure, clean up the rollback tag so a stale
+    // `aotf/rollback/<finding-id>` doesn't outlive a fix that never
+    // committed anything. Apply success drops through to the queued
+    // verify + audit bail.
+    if let Err(e) = apply::apply_patch(repo_dir, diff) {
+        let _ = apply::delete_rollback_tag(repo_dir, &rollback_tag);
+        return Err(e);
+    }
+
     bail!(
-        "fix apply + verify queued in MVP-PROGRESS.md tasks 2.7–2.10 \
+        "fix verify + auto-rollback + audit queued in MVP-PROGRESS.md tasks 2.8–2.10 \
          (finding={finding_id} files={file_count} \
          tier={tier} rollback_tag={rollback_tag})",
         tier = escalated_tier.as_wire_str(),
@@ -213,8 +223,12 @@ mod tests {
                 .expect("git");
             assert!(out.status.success(), "git {args:?} failed");
         }
-        std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
-        for args in [&["add", "a.txt"][..], &["commit", "-q", "-m", "seed"][..]] {
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/x.rs"), "a\n").unwrap();
+        for args in [
+            &["add", "src/x.rs"][..],
+            &["commit", "-q", "-m", "seed"][..],
+        ] {
             let out = StdCommand::new("git")
                 .args(args)
                 .current_dir(dir.path())
@@ -293,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn run_with_diff_high_confidence_non_interactive_advances_past_gates_1_to_4() {
+    fn run_with_diff_high_confidence_non_interactive_advances_past_apply() {
         let runtime = tempdir().unwrap();
         let repo = init_repo();
         seed_diagnose_row(runtime.path(), "fix-me", true, 0.85);
@@ -310,7 +324,7 @@ mod tests {
         // Gates 1-4 pass; we hit the "gate 5 + apply queued" bail.
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.7"),
+            msg.contains("queued") && msg.contains("2.8"),
             "should reach the 'queued' bail after gates 1-4: {msg}"
         );
         assert!(
@@ -363,7 +377,7 @@ mod tests {
         .unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.7"),
+            msg.contains("queued") && msg.contains("2.8"),
             "override must let gate 2 pass even at confidence=0.0: {msg}"
         );
     }
@@ -387,6 +401,65 @@ mod tests {
         assert!(
             msg.contains("--non-interactive"),
             "gate 1 should ask for --non-interactive: {msg}"
+        );
+    }
+
+    #[test]
+    fn apply_failure_cleans_up_rollback_tag() {
+        let runtime = tempdir().unwrap();
+        let repo = init_repo();
+        // Seed a diff whose context line `WRONG` doesn't match the
+        // committed `a\n` in src/x.rs — `git apply` will reject it.
+        let storage = Storage::open(paths::audit_db(runtime.path())).unwrap();
+        storage
+            .append(NewAuditEntry {
+                finding_id: "fail-fix".into(),
+                tier: ActionTier::Draft,
+                decision: AuditDecision::Allow,
+                reason: "diagnose: bad fix".into(),
+                created_micros: 1,
+                payload: json!({
+                    "diagnosis": {
+                        "file": "src/x.rs",
+                        "line": 1,
+                        "summary": "wrong context",
+                        "suggestedDiff": "--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-WRONG\n+corrected\n",
+                        "reasoning": "intentional mismatch",
+                    },
+                    "confidence": 0.9,
+                }),
+                approver: None,
+                approver_reason: None,
+                consent_token_id: None,
+                assertion_hash: None,
+            })
+            .unwrap();
+
+        let err = run_in(
+            runtime.path(),
+            repo.path(),
+            "fail-fix",
+            FixOptions {
+                non_interactive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("git apply failed"),
+            "apply must fail: {err}"
+        );
+
+        // FR-26 "no rollback tag pollution": the tag created in gate 4
+        // must be deleted before run_in returns the apply error.
+        let tag_check = StdCommand::new("git")
+            .args(["rev-parse", "--verify", "--quiet", "aotf/rollback/fail-fix"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(
+            !tag_check.status.success(),
+            "rollback tag must be cleaned up after apply failure"
         );
     }
 }
