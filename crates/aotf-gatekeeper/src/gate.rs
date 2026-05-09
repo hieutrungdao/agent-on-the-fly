@@ -26,12 +26,29 @@ const REASON_EXEC_IRREV: &str = "consent-token system (FR-106) not implemented i
 
 /// Dispatch on tier; one branch per `ActionTier` variant.
 pub fn evaluate(tier: ActionTier) -> Decision {
-    match tier {
+    let decision = match tier {
         ActionTier::Read => gate_read(),
         ActionTier::Draft => gate_draft(),
         ActionTier::Propose => gate_propose(),
         ActionTier::ExecuteReversible => gate_execute_reversible(),
         ActionTier::ExecuteIrreversible => gate_execute_irreversible(),
+    };
+    apply_mutation(decision)
+}
+
+/// FR-105 AC.2 mutation hook. Default build is the identity; `--features
+/// mutation` flips every verdict so that the test suite is forced to detect
+/// the inversion. Must never be enabled in release builds.
+#[cfg(not(feature = "mutation"))]
+fn apply_mutation(d: Decision) -> Decision {
+    d
+}
+#[cfg(feature = "mutation")]
+fn apply_mutation(d: Decision) -> Decision {
+    if d.allow {
+        Decision::deny(d.tier, d.reason)
+    } else {
+        Decision::allow(d.tier, d.reason)
     }
 }
 
