@@ -54,6 +54,20 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Apply an autonomous fix for a finding (5-gate engine, scaffolded).
+    Fix {
+        /// Finding id to fix.
+        finding_id: String,
+        /// Non-interactive mode; required outside a TTY.
+        #[arg(long, alias = "yes")]
+        non_interactive: bool,
+        /// Allow applying a fix whose confidence is below the configured floor.
+        #[arg(long)]
+        override_confidence: bool,
+        /// Allow a multi-file diff (escalates gatekeeper tier).
+        #[arg(long)]
+        override_blast_radius: bool,
+    },
     /// Diagnose a finding or run pre-push risk assessment (stub in v0.0.2-alpha).
     Diagnose {
         /// Run as a git pre-push hook entry point. Mutually exclusive with `finding_id`.
@@ -105,6 +119,20 @@ fn main() -> Result<()> {
             command: AuditCommand::Ls { limit, since },
         } => commands::audit::ls(&runtime, limit, since),
         Command::Decisions { since, limit } => commands::decisions::run(&runtime, since, limit),
+        Command::Fix {
+            finding_id,
+            non_interactive,
+            override_confidence,
+            override_blast_radius,
+        } => commands::fix::run(
+            &runtime,
+            &finding_id,
+            commands::fix::FixOptions {
+                non_interactive,
+                override_confidence,
+                override_blast_radius,
+            },
+        ),
         Command::Diagnose {
             pre_push,
             finding_id,

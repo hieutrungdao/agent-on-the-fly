@@ -5,5 +5,6 @@ pub mod audit;
 pub mod decisions;
 pub mod diagnose;
 pub mod doctor;
+pub mod fix;
 pub mod init;
 pub mod watch;
