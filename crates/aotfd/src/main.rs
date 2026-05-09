@@ -33,6 +33,12 @@ struct Cli {
     /// Defaults to `~/.aotf/run`.
     #[arg(long)]
     runtime_dir: Option<PathBuf>,
+    /// Docker container id to follow for stdout/stderr error lines.
+    /// Repeat the flag to watch multiple containers. Requires the
+    /// `docker` cargo feature (default on).
+    #[cfg(feature = "docker")]
+    #[arg(long = "watch-docker-container", value_name = "CONTAINER_ID")]
+    watch_docker_container: Vec<String>,
 }
 
 #[tokio::main]
@@ -73,9 +79,27 @@ async fn main() -> Result<()> {
 
     // Set up the watcher → mpsc channel.
     let (findings_tx, findings_rx) = channel::<Finding>();
-    let _watcher = aotfd::watcher::spawn_watcher(&cli.watch_dir, findings_tx)
+    let _watcher = aotfd::watcher::spawn_watcher(&cli.watch_dir, findings_tx.clone())
         .with_context(|| format!("watch {:?}", cli.watch_dir))?;
     tracing::info!(dir = %cli.watch_dir.display(), "watching");
+
+    // Docker container watchers (one per --watch-docker-container flag).
+    // Held in `_docker_handles` so their drop runs on shutdown.
+    #[allow(unused_mut)]
+    let mut _docker_handles: Vec<aotfd::watcher::WatcherHandle> = Vec::new();
+    #[cfg(feature = "docker")]
+    {
+        use aotfd::watcher::WatcherSource;
+        for cid in &cli.watch_docker_container {
+            let source = aotfd::watcher_docker::DockerWatcherSource::new(cid);
+            let handle = source
+                .spawn(findings_tx.clone())
+                .with_context(|| format!("watch docker container {cid}"))?;
+            _docker_handles.push(handle);
+            tracing::info!(container = %cid, "watching docker container");
+        }
+    }
+    drop(findings_tx);
 
     // Open the audit DB read-write so the diagnose path can append Decision
     // rows directly. (The gatekeeper subprocess opens its own handle for
