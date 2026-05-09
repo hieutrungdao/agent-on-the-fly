@@ -40,6 +40,12 @@ impl AuditDecision {
 }
 
 /// A new audit entry — no id yet, [`Storage::append`] assigns one.
+///
+/// The four `*_consent_*` / `approver*` / `assertion_hash` fields are the
+/// FR-66 IRREVERSIBLE-tier columns. Non-IRREVERSIBLE callers leave them
+/// `None`. The full set is populated only when an FR-106 consent-token
+/// flow has gated an IRREVERSIBLE action; see
+/// [`NewAuditEntry::with_irreversible_consent`].
 #[derive(Debug, Clone)]
 pub struct NewAuditEntry {
     pub finding_id: String,
@@ -48,6 +54,34 @@ pub struct NewAuditEntry {
     pub reason: String,
     pub created_micros: i64,
     pub payload: serde_json::Value,
+    /// FR-66: identity of the human who authorized the IRREVERSIBLE action.
+    pub approver: Option<String>,
+    /// FR-66: free-form approval rationale (target ≥20 chars when populated).
+    pub approver_reason: Option<String>,
+    /// FR-66: opaque consent-token id (FR-106 issuance system).
+    pub consent_token_id: Option<String>,
+    /// FR-66: SHA-256 of the WebAuthn assertion that produced the token.
+    pub assertion_hash: Option<String>,
+}
+
+impl NewAuditEntry {
+    /// Attach the four FR-66 IRREVERSIBLE-tier consent fields. The base
+    /// entry is built normally with the consent fields left at `None`;
+    /// callers entering an IRREVERSIBLE action chain `with_irreversible_consent`
+    /// to fill them in once the FR-106 consent-token issuance succeeds.
+    pub fn with_irreversible_consent(
+        mut self,
+        approver: impl Into<String>,
+        approver_reason: impl Into<String>,
+        consent_token_id: impl Into<String>,
+        assertion_hash: impl Into<String>,
+    ) -> Self {
+        self.approver = Some(approver.into());
+        self.approver_reason = Some(approver_reason.into());
+        self.consent_token_id = Some(consent_token_id.into());
+        self.assertion_hash = Some(assertion_hash.into());
+        self
+    }
 }
 
 /// A persisted audit entry, with the autoincrement id assigned by SQLite.
@@ -61,6 +95,14 @@ pub struct AuditEntry {
     pub reason: String,
     pub created_micros: i64,
     pub payload: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_token_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion_hash: Option<String>,
 }
 
 fn parse_tier(s: &str) -> Result<ActionTier, StorageError> {
@@ -82,8 +124,9 @@ impl Storage {
         let payload_json = serde_json::to_string(&entry.payload)?;
         conn.execute(
             "INSERT INTO audit_entry \
-             (finding_id, tier, decision, reason, created_micros, payload_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             (finding_id, tier, decision, reason, created_micros, payload_json, \
+              approver, approver_reason, consent_token_id, assertion_hash) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 entry.finding_id,
                 entry.tier.as_wire_str(),
@@ -91,6 +134,10 @@ impl Storage {
                 entry.reason,
                 entry.created_micros,
                 payload_json,
+                entry.approver,
+                entry.approver_reason,
+                entry.consent_token_id,
+                entry.assertion_hash,
             ],
         )?;
         Ok(conn.last_insert_rowid() as u64)
@@ -102,33 +149,43 @@ impl Storage {
         let conn = self.conn.lock().expect("audit mutex poisoned");
         let since: i64 = since_id.unwrap_or(0) as i64;
         let mut stmt = conn.prepare(
-            "SELECT id, finding_id, tier, decision, reason, created_micros, payload_json \
+            "SELECT id, finding_id, tier, decision, reason, created_micros, payload_json, \
+                    approver, approver_reason, consent_token_id, assertion_hash \
              FROM audit_entry \
              WHERE id > ?1 \
              ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![since], |row| {
-            let id: i64 = row.get(0)?;
-            let finding_id: String = row.get(1)?;
-            let tier: String = row.get(2)?;
-            let decision: String = row.get(3)?;
-            let reason: String = row.get(4)?;
-            let created_micros: i64 = row.get(5)?;
-            let payload_json: String = row.get(6)?;
             Ok((
-                id,
-                finding_id,
-                tier,
-                decision,
-                reason,
-                created_micros,
-                payload_json,
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
             ))
         })?;
 
         let mut out = Vec::new();
         for row in rows {
-            let (id, finding_id, tier_s, decision_s, reason, created_micros, payload_json) = row?;
+            let (
+                id,
+                finding_id,
+                tier_s,
+                decision_s,
+                reason,
+                created_micros,
+                payload_json,
+                approver,
+                approver_reason,
+                consent_token_id,
+                assertion_hash,
+            ) = row?;
             let tier = parse_tier(&tier_s)?;
             let decision = AuditDecision::from_wire_str(&decision_s)?;
             let payload: serde_json::Value = serde_json::from_str(&payload_json)?;
@@ -140,6 +197,10 @@ impl Storage {
                 reason,
                 created_micros,
                 payload,
+                approver,
+                approver_reason,
+                consent_token_id,
+                assertion_hash,
             });
         }
         Ok(out)

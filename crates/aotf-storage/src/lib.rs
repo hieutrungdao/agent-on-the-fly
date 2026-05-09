@@ -26,6 +26,14 @@ use thiserror::Error;
 /// SQL bootstrap for v1 schema. Idempotent (uses `CREATE TABLE IF NOT EXISTS`).
 const MIGRATION_0001: &str = include_str!("migrations/0001_init.sql");
 
+/// FR-66 IRREVERSIBLE-tier audit columns (approver, approver_reason,
+/// consent_token_id, assertion_hash). Idempotency is enforced by the
+/// `PRAGMA user_version` gate in [`migrate`].
+const MIGRATION_0002: &str = include_str!("migrations/0002_audit_consent_fields.sql");
+
+/// Latest schema version this binary expects.
+const SCHEMA_VERSION: i64 = 2;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("sqlite: {0}")]
@@ -57,7 +65,7 @@ impl Storage {
         }
         let conn = Connection::open(path_ref)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        conn.execute_batch(MIGRATION_0001)?;
+        migrate(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -75,6 +83,14 @@ impl Storage {
         })
     }
 
+    /// Schema version recorded in the SQLite `PRAGMA user_version` slot.
+    /// After a successful `open` this equals [`SCHEMA_VERSION`].
+    pub fn schema_version(&self) -> Result<i64, StorageError> {
+        let conn = self.conn.lock().expect("storage mutex poisoned");
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        Ok(v)
+    }
+
     /// Return the active SQLite `journal_mode` (lowercased). Useful for tests
     /// to confirm WAL is in effect.
     pub fn journal_mode(&self) -> Result<String, StorageError> {
@@ -83,6 +99,24 @@ impl Storage {
             conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?;
         Ok(mode)
     }
+}
+
+/// Apply pending migrations. Tracks progress via `PRAGMA user_version`; a
+/// fresh DB starts at 0 and ends at [`SCHEMA_VERSION`]. Existing v1 DBs
+/// (created before user_version was tracked) re-run 0001 idempotently
+/// (`CREATE TABLE IF NOT EXISTS`) and then receive 0002.
+fn migrate(conn: &Connection) -> Result<(), StorageError> {
+    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if v < 1 {
+        conn.execute_batch(MIGRATION_0001)?;
+    }
+    if v < 2 {
+        conn.execute_batch(MIGRATION_0002)?;
+    }
+    // Stamp the user_version *after* every step succeeded; on partial
+    // failure we leave the prior value so the next open retries.
+    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -112,5 +146,12 @@ mod tests {
         let path = dir.path().join("aotf.db");
         let _ = Storage::open(&path).unwrap();
         let _ = Storage::open(&path).unwrap(); // re-open, no-op migration
+    }
+
+    #[test]
+    fn fresh_db_lands_on_latest_schema_version() {
+        let dir = tempdir().unwrap();
+        let s = Storage::open(dir.path().join("aotf.db")).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
     }
 }

@@ -129,6 +129,10 @@ mod tests {
             reason: "test seed".into(),
             created_micros: 1,
             payload: json!({}),
+            approver: None,
+            approver_reason: None,
+            consent_token_id: None,
+            assertion_hash: None,
         })
         .unwrap();
         drop(s);

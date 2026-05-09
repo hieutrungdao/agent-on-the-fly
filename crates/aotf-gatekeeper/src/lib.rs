@@ -82,6 +82,15 @@ pub fn process_line(line: &str, storage: &Storage) -> JsonRpcResponse {
                 .map(|d| d.as_micros() as i64)
                 .unwrap_or(0),
             payload,
+            // FR-66 IRREVERSIBLE-tier consent fields. The walking-skeleton
+            // gatekeeper denies IRREVERSIBLE before reaching here, so these
+            // are always None on the path that audits a denied attempt.
+            // FR-106 wiring will populate them when an IRREVERSIBLE action
+            // is allowed.
+            approver: None,
+            approver_reason: None,
+            consent_token_id: None,
+            assertion_hash: None,
         };
         if let Err(e) = storage.append(entry) {
             return JsonRpcResponse::failure(
