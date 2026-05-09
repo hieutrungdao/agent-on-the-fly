@@ -54,6 +54,29 @@ pub fn gate_diff_preview(diagnosis: &DiagnosisOutput, non_interactive: bool) -> 
     Ok(())
 }
 
+/// Gate 2 — confidence floor (FR-24).
+///
+/// Block applying a fix whose AOTF-computed confidence falls below the
+/// configured floor. The override still proceeds but the audit trail
+/// must reflect the bypass; that recording lives in the orchestrator
+/// (task 2.10), not in this gate.
+pub fn gate_confidence_floor(
+    confidence: f64,
+    min_confidence: f64,
+    override_confidence: bool,
+) -> Result<()> {
+    if override_confidence {
+        return Ok(());
+    }
+    if confidence < min_confidence {
+        bail!(
+            "confidence {confidence:.2} below configured floor {min_confidence:.2}; \
+             pass `--override-confidence` to apply anyway"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +127,30 @@ mod tests {
             msg.contains("no suggested_diff") || msg.contains("nothing to apply"),
             "message must explain the absence: {msg}"
         );
+    }
+
+    // ---- gate 2 (confidence floor) ----
+
+    #[test]
+    fn confidence_at_or_above_floor_passes() {
+        gate_confidence_floor(0.7, 0.7, false).expect("at-floor should pass");
+        gate_confidence_floor(0.95, 0.7, false).expect("above-floor should pass");
+    }
+
+    #[test]
+    fn confidence_below_floor_blocks_with_actionable_message() {
+        let err = gate_confidence_floor(0.5, 0.7, false).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("0.50") && msg.contains("0.70"), "got: {msg}");
+        assert!(
+            msg.contains("--override-confidence"),
+            "must point at override flag: {msg}"
+        );
+    }
+
+    #[test]
+    fn override_bypasses_floor() {
+        gate_confidence_floor(0.0, 0.7, true).expect("override must always pass");
+        gate_confidence_floor(-1.0, 0.7, true).expect("override is unconditional");
     }
 }

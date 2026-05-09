@@ -30,8 +30,12 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use aotf_diagnose::DiagnosisOutput;
 use aotf_storage::Storage;
+use serde::Deserialize;
 
 use crate::paths;
+
+/// FR-24 confidence floor when no config file overrides it.
+const DEFAULT_MIN_CONFIDENCE: f64 = 0.7;
 
 /// CLI-side options for `aotf fix`. Each `--override-*` flag corresponds
 /// to a specific gate; gate functions interpret these once they land.
@@ -51,27 +55,40 @@ pub struct FixOptions {
     pub override_blast_radius: bool,
 }
 
-/// Orchestration entry point. Loads the most recent diagnosis for the
-/// finding and runs gate 1; gates 2–5 + apply + verify + audit land
-/// incrementally per MVP-PROGRESS.md tasks 2.3–2.10.
+/// Orchestration entry point. Loads the most recent decision for the
+/// finding and runs gates 1–2; gates 3–5 + apply + verify + audit land
+/// incrementally per MVP-PROGRESS.md tasks 2.4–2.10.
 pub fn run(runtime_dir: &Path, finding_id: &str, opts: FixOptions) -> Result<()> {
-    let diagnosis = load_latest_diagnosis(runtime_dir, finding_id)?;
+    let decision = load_latest_decision(runtime_dir, finding_id)?;
 
-    gates::gate_diff_preview(&diagnosis, opts.non_interactive)?;
+    gates::gate_diff_preview(&decision.diagnosis, opts.non_interactive)?;
+
+    let min_confidence = load_min_confidence();
+    gates::gate_confidence_floor(
+        decision.confidence,
+        min_confidence,
+        opts.override_confidence,
+    )?;
 
     bail!(
-        "fix gates 2–5 + apply + verify queued in MVP-PROGRESS.md tasks 2.3–2.10 \
-         (finding={finding_id} override_confidence={oc} override_blast_radius={obr})",
-        oc = opts.override_confidence,
+        "fix gates 3–5 + apply + verify queued in MVP-PROGRESS.md tasks 2.4–2.10 \
+         (finding={finding_id} override_blast_radius={obr})",
         obr = opts.override_blast_radius,
     )
 }
 
-/// Look up the most recent decision-log row for `finding_id` and decode
-/// its embedded [`DiagnosisOutput`] payload. Mirrors the structure
-/// `dispatch_diagnose` writes: `payload.diagnosis = DiagnosisOutput`,
-/// `reason` starts with `"diagnose:"`.
-fn load_latest_diagnosis(runtime_dir: &Path, finding_id: &str) -> Result<DiagnosisOutput> {
+/// The pieces of the most recent decision-log row gates need: the
+/// diagnosis itself plus the AOTF-computed confidence value.
+pub struct LoadedDecision {
+    pub diagnosis: DiagnosisOutput,
+    pub confidence: f64,
+}
+
+/// Look up the most recent decision-log row for `finding_id` and pull
+/// out both the embedded [`DiagnosisOutput`] and the confidence value.
+/// Mirrors the structure `dispatch_diagnose` writes: reason prefix
+/// `"diagnose:"`, payload `{diagnosis, confidence}`.
+fn load_latest_decision(runtime_dir: &Path, finding_id: &str) -> Result<LoadedDecision> {
     let db_path = paths::audit_db(runtime_dir);
     if !db_path.exists() {
         bail!(
@@ -94,12 +111,52 @@ fn load_latest_diagnosis(runtime_dir: &Path, finding_id: &str) -> Result<Diagnos
             )
         })?;
 
-    let value = entry
+    let diagnosis_value = entry
         .payload
         .get("diagnosis")
         .ok_or_else(|| anyhow!("audit row {} has no payload.diagnosis", entry.id))?;
-    serde_json::from_value(value.clone())
-        .with_context(|| format!("decode payload.diagnosis on audit row {}", entry.id))
+    let diagnosis: DiagnosisOutput = serde_json::from_value(diagnosis_value.clone())
+        .with_context(|| format!("decode payload.diagnosis on audit row {}", entry.id))?;
+
+    let confidence = entry
+        .payload
+        .get("confidence")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+
+    Ok(LoadedDecision {
+        diagnosis,
+        confidence,
+    })
+}
+
+#[derive(Deserialize, Default)]
+struct ConfigFile {
+    #[serde(default)]
+    fix: FixSection,
+}
+
+#[derive(Deserialize, Default)]
+struct FixSection {
+    /// FR-24 confidence floor. Optional; falls back to `DEFAULT_MIN_CONFIDENCE`.
+    min_confidence: Option<f64>,
+}
+
+/// Read `~/.aotf/config.toml` and pull out `[fix].min_confidence`. Any
+/// missing field, missing file, or unparsable TOML falls back to
+/// [`DEFAULT_MIN_CONFIDENCE`] silently — the gate's only job is to find
+/// a number to compare against, and a corrupt config shouldn't make
+/// `aotf fix` impossible to invoke.
+fn load_min_confidence() -> f64 {
+    let path = paths::default_config_path();
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return DEFAULT_MIN_CONFIDENCE;
+    };
+    let parsed: ConfigFile = match toml::from_str(&content) {
+        Ok(c) => c,
+        Err(_) => return DEFAULT_MIN_CONFIDENCE,
+    };
+    parsed.fix.min_confidence.unwrap_or(DEFAULT_MIN_CONFIDENCE)
 }
 
 #[cfg(test)]
@@ -111,7 +168,7 @@ mod tests {
     use serde_json::json;
     use tempfile::tempdir;
 
-    fn seed_diagnose_row(runtime_dir: &Path, finding_id: &str, with_diff: bool) {
+    fn seed_diagnose_row(runtime_dir: &Path, finding_id: &str, with_diff: bool, confidence: f64) {
         let storage = Storage::open(paths::audit_db(runtime_dir)).unwrap();
         let diagnosis = if with_diff {
             json!({
@@ -136,7 +193,7 @@ mod tests {
                 decision: AuditDecision::Allow,
                 reason: "diagnose: seeded".into(),
                 created_micros: 1,
-                payload: json!({"diagnosis": diagnosis, "confidence": 0.5}),
+                payload: json!({"diagnosis": diagnosis, "confidence": confidence}),
                 approver: None,
                 approver_reason: None,
                 consent_token_id: None,
@@ -156,15 +213,15 @@ mod tests {
     fn run_bails_when_no_diagnose_row_for_finding() {
         let dir = tempdir().unwrap();
         // Create the DB but seed a row for a different finding id.
-        seed_diagnose_row(dir.path(), "other-id", true);
+        seed_diagnose_row(dir.path(), "other-id", true, 0.8);
         let err = run(dir.path(), "missing-id", FixOptions::default()).unwrap_err();
         assert!(err.to_string().contains("no diagnose audit row"));
     }
 
     #[test]
-    fn run_with_diff_and_non_interactive_advances_past_gate_one() {
+    fn run_with_diff_high_confidence_non_interactive_advances_past_gates_1_2() {
         let dir = tempdir().unwrap();
-        seed_diagnose_row(dir.path(), "fix-me", true);
+        seed_diagnose_row(dir.path(), "fix-me", true, 0.85);
         let err = run(
             dir.path(),
             "fix-me",
@@ -174,18 +231,63 @@ mod tests {
             },
         )
         .unwrap_err();
-        // Gate 1 passes; we hit the "gates 2-5 queued" bail.
+        // Gates 1 and 2 pass; we hit the "gates 3-5 queued" bail.
         let msg = err.to_string();
         assert!(
-            msg.contains("queued") && msg.contains("2.3"),
-            "should reach the 'queued' bail after gate 1: {msg}"
+            msg.contains("queued") && msg.contains("2.4"),
+            "should reach the 'queued' bail after gates 1 and 2: {msg}"
+        );
+    }
+
+    #[test]
+    fn run_blocks_at_gate_2_when_confidence_below_floor() {
+        let dir = tempdir().unwrap();
+        seed_diagnose_row(dir.path(), "low-conf", true, 0.4);
+        let err = run(
+            dir.path(),
+            "low-conf",
+            FixOptions {
+                non_interactive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("0.40") && msg.contains("0.70"),
+            "must show actual + floor: {msg}"
+        );
+        assert!(
+            msg.contains("--override-confidence"),
+            "must point at the override flag: {msg}"
+        );
+    }
+
+    #[test]
+    fn run_advances_past_gate_2_when_override_confidence_is_set() {
+        let dir = tempdir().unwrap();
+        seed_diagnose_row(dir.path(), "low-conf", true, 0.0);
+        let err = run(
+            dir.path(),
+            "low-conf",
+            FixOptions {
+                non_interactive: true,
+                override_confidence: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("queued") && msg.contains("2.4"),
+            "override must let gate 2 pass even at confidence=0.0: {msg}"
         );
     }
 
     #[test]
     fn run_with_diff_but_interactive_blocks_at_gate_one() {
         let dir = tempdir().unwrap();
-        seed_diagnose_row(dir.path(), "fix-me", true);
+        seed_diagnose_row(dir.path(), "fix-me", true, 0.85);
         let err = run(
             dir.path(),
             "fix-me",
