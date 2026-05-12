@@ -87,6 +87,25 @@ fix-applied, auto-rollback, manual rollback, multi-file IRREVERSIBLE
 deny), run [`scripts/dogfood.sh`](./scripts/dogfood.sh) against a
 fresh tempdir.
 
+### Configuration
+
+`aotf init` writes `~/.aotf/config.toml`. Two Slice B knobs:
+
+- **`[dedup]`** — single key `window_secs` (default `90`). Repeat
+  `(source, summary)` findings within this window are recorded
+  `SUPPRESSED` and skip both diagnose and gate. Drop to `0` to disable
+  (every finding through).
+- **`[rate_limit.<source>]`** — token bucket per source. Three sources:
+  `file_tail`, `docker_stdout`, `manual`. Each takes `capacity` (max
+  burst) and `refill_per_sec` (steady-state rate). Defaults: 30/10 for
+  the bursty sources, 10/5 for `manual`. On `Full` the finding lands
+  `RATE_LIMITED` and skips diagnose. Each source has its own bucket —
+  one source flooding cannot starve the others.
+
+Both gates run *after* the watcher channel: dedup first, then rate-limit,
+then diagnose + gatekeeper. Corrupt or missing config falls back to the
+defaults silently — a broken config cannot stop the daemon from starting.
+
 ### Known limitations
 
 - **`aotf fix` defaults to `cargo build && cargo test`** as the verify
