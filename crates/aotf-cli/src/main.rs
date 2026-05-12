@@ -14,6 +14,7 @@ use clap::{Parser, Subcommand};
 
 mod commands;
 mod paths;
+mod pre_push;
 
 #[derive(Parser, Debug)]
 #[command(

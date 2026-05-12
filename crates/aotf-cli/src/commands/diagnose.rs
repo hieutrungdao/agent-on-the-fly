@@ -17,24 +17,25 @@
 //! - `AOTF_BACKEND=mock` ⇒ in-process [`MockDriver`] (deterministic).
 //! - anything else ⇒ default [`ClaudeCodeDriver`] (subprocess).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
 
 use anyhow::{Context, Result, anyhow, bail};
-use aotf_core_types::{Finding, FindingId, FindingSource};
+use aotf_core_types::{ActionTier, Finding, FindingId, FindingSource, now_micros};
 use aotf_diagnose::claude_code::ClaudeCodeDriver;
 use aotf_diagnose::mock::MockDriver;
 use aotf_diagnose::{BackendDriver, DiagnosisOutput};
-use aotf_storage::{AuditEntry, Storage};
+use aotf_storage::{AuditDecision, AuditEntry, NewAuditEntry, Storage};
 
 use crate::paths;
+use crate::pre_push::classifier;
 
 pub fn run(runtime_dir: &Path, pre_push: bool, finding_id: Option<String>) -> Result<()> {
     if pre_push && finding_id.is_some() {
         bail!("--pre-push and a finding id are mutually exclusive");
     }
     if pre_push {
-        // FR-05/FR-14 walking-skeleton stub. Hook always allows the push.
-        return Ok(());
+        return run_pre_push(runtime_dir);
     }
     let Some(id) = finding_id else {
         bail!("either --pre-push or a finding id is required");
@@ -45,6 +46,198 @@ pub fn run(runtime_dir: &Path, pre_push: bool, finding_id: Option<String>) -> Re
         .build()
         .context("build tokio runtime")?;
     rt.block_on(diagnose_finding(runtime_dir, &id))
+}
+
+/// FR-14 (partial) — pre-push risk assessment.
+///
+/// Reads `git diff --cached --name-status`, classifies each staged path
+/// via [`classifier::classify`], and either blocks (exit 1 via
+/// `anyhow::Error`) or permits the push.
+///
+/// One audit row per invocation summarizing the counts. Full FR-14
+/// (Telegram approval + FR-106 consent unblock for IRREVERSIBLE) lands
+/// in Slice A; this slice just deny-by-default for IRREVERSIBLE.
+fn run_pre_push(runtime_dir: &Path) -> Result<()> {
+    if !pre_push_enabled() {
+        return Ok(());
+    }
+    let paths = staged_paths().unwrap_or_default();
+    let prod_patterns = load_prod_patterns();
+    let prod_refs: Vec<&str> = prod_patterns.iter().map(String::as_str).collect();
+
+    let mut irrev = 0usize;
+    let mut rev = 0usize;
+    let mut draft = 0usize;
+    for p in &paths {
+        match classifier::classify(p, &prod_refs) {
+            ActionTier::ExecuteIrreversible => irrev += 1,
+            ActionTier::ExecuteReversible => rev += 1,
+            _ => draft += 1,
+        }
+    }
+    let summary = format!(
+        "pre-push: {} files, {} IRREVERSIBLE, {} REVERSIBLE",
+        paths.len(),
+        irrev,
+        rev,
+    );
+    // Audit the run (one row per push regardless of file count).
+    let decision =
+        if irrev > 0 || (rev > 0 && load_non_irreversible_action() == NonIrrevAction::Block) {
+            AuditDecision::Deny
+        } else {
+            AuditDecision::Allow
+        };
+    let _ = audit_pre_push(runtime_dir, decision, &summary, &paths);
+
+    if irrev > 0 {
+        eprintln!("aotf pre-push: blocking — {irrev} IRREVERSIBLE file(s):");
+        for p in &paths {
+            if matches!(
+                classifier::classify(p, &prod_refs),
+                ActionTier::ExecuteIrreversible
+            ) {
+                eprintln!("  • {}", p.display());
+            }
+        }
+        eprintln!(
+            "consent-token unblock lands in Slice A (FR-106). \
+             Workaround: split the push into the lower-tier files first."
+        );
+        bail!("pre-push blocked by IRREVERSIBLE tier");
+    }
+    if rev > 0 && load_non_irreversible_action() == NonIrrevAction::Block {
+        eprintln!("aotf pre-push: blocking per [pre_push] non_irreversible_action = \"block\"");
+        bail!("pre-push blocked by config");
+    }
+    if rev > 0 {
+        eprintln!("aotf pre-push: advisory — {rev} REVERSIBLE file(s), {draft} DRAFT");
+    }
+    Ok(())
+}
+
+fn pre_push_enabled() -> bool {
+    // Off only if [pre_push] enabled = false in config. Default: on.
+    #[derive(serde::Deserialize, Default)]
+    struct C {
+        #[serde(default)]
+        pre_push: P,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct P {
+        #[serde(default)]
+        enabled: Option<bool>,
+    }
+    let Ok(s) = std::fs::read_to_string(paths::default_config_path()) else {
+        return true;
+    };
+    let parsed: C = match toml::from_str(&s) {
+        Ok(c) => c,
+        Err(_) => return true,
+    };
+    parsed.pre_push.enabled.unwrap_or(true)
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum NonIrrevAction {
+    Warn,
+    Block,
+}
+
+fn load_non_irreversible_action() -> NonIrrevAction {
+    #[derive(serde::Deserialize, Default)]
+    struct C {
+        #[serde(default)]
+        pre_push: P,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct P {
+        #[serde(default)]
+        non_irreversible_action: Option<String>,
+    }
+    let Ok(s) = std::fs::read_to_string(paths::default_config_path()) else {
+        return NonIrrevAction::Warn;
+    };
+    let parsed: C = match toml::from_str(&s) {
+        Ok(c) => c,
+        Err(_) => return NonIrrevAction::Warn,
+    };
+    match parsed.pre_push.non_irreversible_action.as_deref() {
+        Some("block") => NonIrrevAction::Block,
+        _ => NonIrrevAction::Warn,
+    }
+}
+
+fn load_prod_patterns() -> Vec<String> {
+    #[derive(serde::Deserialize, Default)]
+    struct C {
+        #[serde(default)]
+        pre_push: P,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct P {
+        #[serde(default)]
+        prod_patterns: Option<Vec<String>>,
+    }
+    let Ok(s) = std::fs::read_to_string(paths::default_config_path()) else {
+        return vec!["prod/".into(), "production/".into()];
+    };
+    let parsed: C = match toml::from_str(&s) {
+        Ok(c) => c,
+        Err(_) => return vec!["prod/".into(), "production/".into()],
+    };
+    parsed
+        .pre_push
+        .prod_patterns
+        .unwrap_or_else(|| vec!["prod/".into(), "production/".into()])
+}
+
+fn staged_paths() -> Result<Vec<PathBuf>> {
+    let out = StdCommand::new("git")
+        .args(["diff", "--cached", "--name-only"])
+        .output()
+        .context("invoke git diff")?;
+    if !out.status.success() {
+        bail!(
+            "git diff --cached failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    Ok(s.lines()
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}
+
+fn audit_pre_push(
+    runtime_dir: &Path,
+    decision: AuditDecision,
+    summary: &str,
+    paths: &[PathBuf],
+) -> Result<()> {
+    let audit_db = paths::audit_db(runtime_dir);
+    // Best-effort: if the DB doesn't exist yet (user hasn't run aotfd),
+    // skip auditing. The hook still blocks/permits correctly.
+    let storage = match Storage::open(&audit_db) {
+        Ok(s) => s,
+        Err(_) => return Ok(()),
+    };
+    let payload = serde_json::json!({
+        "paths": paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+    });
+    let entry = NewAuditEntry::new(
+        // Synthetic finding id: pre-push has no producer-side Finding,
+        // so we mint a UUID-v7 inline so the row stays uniquely keyed.
+        FindingId::new().0,
+        ActionTier::Read,
+        decision,
+        summary,
+        now_micros(),
+        payload,
+    );
+    let _ = storage.append(entry);
+    Ok(())
 }
 
 async fn diagnose_finding(runtime_dir: &Path, finding_id: &str) -> Result<()> {

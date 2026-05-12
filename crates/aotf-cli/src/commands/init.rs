@@ -24,7 +24,7 @@ if ! command -v aotf >/dev/null 2>&1; then
     exit 0
 fi
 
-aotf diagnose --pre-push "$@"
+exec aotf diagnose --pre-push "$@"
 "#;
 
 /// Default `config.toml` body. Walking-skeleton minimal config.
