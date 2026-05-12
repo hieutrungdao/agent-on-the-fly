@@ -15,9 +15,10 @@ use crate::paths;
 /// silent pass-through. Phase 1 task 1.7 wires real risk assessment into
 /// the diagnose command; the hook itself stays this thin.
 pub const PRE_PUSH_HOOK: &str = r#"#!/bin/sh
-# AOTF pre-push hook (FR-05 / FR-14 walking-skeleton stub).
-# Phase 1 wires `aotf diagnose --pre-push` to perform real risk assessment;
-# until then this hook is a silent pass-through that always allows the push.
+# AOTF pre-push hook (FR-05 / FR-14 partial).
+# Delegates to `aotf diagnose --pre-push`, which classifies staged
+# files by FR-105 tier and blocks on IRREVERSIBLE. Full FR-14
+# (Telegram approval + FR-106 consent unblock) lands in Slice A.
 
 if ! command -v aotf >/dev/null 2>&1; then
     # aotf is not on PATH — allow the push without diagnosis.
@@ -179,5 +180,35 @@ mod tests {
         install_pre_push_hook_in(dir.path()).unwrap();
         let body = std::fs::read_to_string(&hook).unwrap();
         assert_eq!(body, "# user customization\n");
+    }
+
+    #[test]
+    fn hook_body_invokes_diagnose_pre_push() {
+        assert!(PRE_PUSH_HOOK.contains("aotf diagnose --pre-push"));
+        assert!(PRE_PUSH_HOOK.contains("exec "));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hook_exits_zero_when_aotf_missing() {
+        // Run the hook body with PATH cleared so `command -v aotf`
+        // fails; the early-exit guard must let the push through.
+        use std::process::Command;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("pre-push");
+        std::fs::write(&path, PRE_PUSH_HOOK).unwrap();
+        set_executable(&path).unwrap();
+        let out = Command::new("/bin/sh")
+            .arg(&path)
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "hook must exit 0 when aotf is not on PATH; got {:?}, stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr),
+        );
     }
 }
