@@ -17,6 +17,32 @@
 
 use std::time::Instant;
 
+use aotf_core_types::FindingSource;
+
+/// Default per-source (capacity, refill_per_sec) pairs.
+///
+/// Tuning rationale:
+/// - `FileTail`: small bursts (a save can fire many notify events at
+///   once); steady-state low.
+/// - `DockerStdout`: high-cardinality producer (one bad container can
+///   gush logs), so capacity matches the bursty case.
+/// - `Manual`: human-driven; small numbers.
+pub const DEFAULT_LIMITS: &[(FindingSource, u32, u32)] = &[
+    (FindingSource::FileTail, 30, 10),
+    (FindingSource::DockerStdout, 30, 10),
+    (FindingSource::Manual, 10, 5),
+];
+
+/// Lookup a default for `source`. Falls back to `(10, 5)` if a future
+/// `FindingSource` variant is added without updating [`DEFAULT_LIMITS`].
+pub fn default_limit_for(source: FindingSource) -> (u32, u32) {
+    DEFAULT_LIMITS
+        .iter()
+        .find(|(s, _, _)| *s == source)
+        .map(|(_, c, r)| (*c, *r))
+        .unwrap_or((10, 5))
+}
+
 /// Token-bucket rate limiter.
 pub struct RateLimiter {
     capacity: u32,

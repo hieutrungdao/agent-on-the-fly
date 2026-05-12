@@ -66,8 +66,8 @@ Promise: `<promise>REAL_INPUT_SHIPPING</promise>`.
 
 ## Phase 3 — Rate-limit (FR-11)
 
-- [ ] **3.1** Per-source `RateLimiter` registry `HashMap<FindingSource, RateLimiter>` in `aotfd::main` state. New limiter created lazily on first emit from a source.
-- [ ] **3.2** Wire into `drain_findings` *after* dedup, *before* diagnose dispatch: if `try_acquire()` returns false, audit `Decision::RateLimited { source, capacity, refill }` and skip diagnose. New audit decision variant + migration if needed.
+- [x] **3.1** Per-source `RateLimiter` registry `HashMap<FindingSource, RateLimiter>` in `aotfd::main` state. New limiter created lazily on first emit from a source. *(DEFAULT_LIMITS table in `rate_limit.rs`: FileTail/DockerStdout 30 cap × 10/s refill, Manual 10 cap × 5/s. `default_limit_for(source)` fallback `(10, 5)`.)*
+- [x] **3.2** Wire into `drain_findings` *after* dedup, *before* diagnose dispatch: if `try_acquire()` returns false, audit `Decision::RateLimited { source, capacity, refill }` and skip diagnose. New audit decision variant + migration if needed. *(Variant added eagerly in 2.2's migration 0003; no new migration needed. reason field carries source identity via Debug format.)*
 - [ ] **3.3** Config in `~/.aotf/config.toml`: `[rate_limit.<source>] capacity = N, refill_per_sec = M`; defaults from a const `DEFAULT_LIMITS: &[(FindingSource, u32, u32)]`.
 - [ ] **3.4** Integration test in `crates/aotfd/tests/rate_limit_integration.rs`: emit 100 Findings in 1s from a single source with capacity=10, refill=10/s → exactly 10–13 reach diagnose (allow for clock jitter), rest are `RateLimited`. Cap memory at the daemon: `ps -o rss` after 1000-emit burst stays <100MB (NFR-P01).
 - [ ] **3.5** Document in `README.md` "Configuration" section: how to tune `[dedup]` and `[rate_limit.*]`.

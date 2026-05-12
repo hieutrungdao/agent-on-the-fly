@@ -8,6 +8,7 @@
 //!    a `DRAFT`-tier action and let the gatekeeper write the audit entry.
 //! 4. Serve `daemon.ping` and `audit.list` over a CLI socket.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -20,11 +21,12 @@ use std::time::{Duration, Instant};
 const FINDINGS_CHANNEL_CAPACITY: usize = 100;
 
 use anyhow::{Context, Result, bail};
-use aotf_core_types::{ActionTier, Finding, now_micros};
+use aotf_core_types::{ActionTier, Finding, FindingSource, now_micros};
 use aotf_ipc_protocol::{JsonRpcRequest, methods};
 use aotf_storage::{AuditDecision, NewAuditEntry, Storage};
 use aotfd::dedup::{DedupCache, should_dispatch};
 use aotfd::diagnose_dispatch::{DriverChoice, dispatch_diagnose};
+use aotfd::rate_limit::{RateLimiter, default_limit_for};
 use clap::Parser;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -229,6 +231,10 @@ async fn drain_findings(
     // FR-10 dedup gate: window configurable via `[dedup] window_secs` in
     // `~/.aotf/config.toml`; missing/invalid falls back to 90s.
     let mut dedup = DedupCache::new(aotfd::config::load_dedup_window());
+    // FR-11 per-source rate limit: lazily created per FindingSource on
+    // first emit. Defaults from rate_limit::DEFAULT_LIMITS; config
+    // override lands in 3.3.
+    let mut rate_limits: HashMap<FindingSource, RateLimiter> = HashMap::new();
 
     while let Some(finding) = async_rx.recv().await {
         if !should_dispatch(&finding, &mut dedup, Instant::now()) {
@@ -245,6 +251,27 @@ async fn drain_findings(
             );
             if let Err(e) = storage.append(entry) {
                 tracing::warn!(error = %e, finding = %finding.id, "audit append (suppressed) failed");
+            }
+            continue;
+        }
+
+        // FR-11 rate-limit: per-source token bucket. Applied *after*
+        // dedup so a flapping source can't burn its budget on repeats.
+        let limiter = rate_limits.entry(finding.source).or_insert_with(|| {
+            let (cap, refill) = default_limit_for(finding.source);
+            RateLimiter::new(cap, refill)
+        });
+        if !limiter.try_acquire() {
+            let entry = NewAuditEntry::new(
+                finding.id.0.clone(),
+                finding.tier,
+                AuditDecision::RateLimited,
+                format!("rate-limit:{:?}", finding.source),
+                now_micros(),
+                finding.payload.clone(),
+            );
+            if let Err(e) = storage.append(entry) {
+                tracing::warn!(error = %e, finding = %finding.id, "audit append (rate-limited) failed");
             }
             continue;
         }
