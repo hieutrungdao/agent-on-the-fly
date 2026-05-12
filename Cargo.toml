@@ -32,6 +32,7 @@ uuid = { version = "1", features = ["v7", "serde"] }
 bollard = { version = "0.21", default-features = false, features = ["pipe"] }
 futures-util = "0.3"
 sha2 = "0.10"
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 aotf-core-types = { path = "crates/aotf-core-types" }
 aotf-ipc-protocol = { path = "crates/aotf-ipc-protocol" }

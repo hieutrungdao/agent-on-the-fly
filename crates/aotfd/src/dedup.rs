@@ -35,7 +35,14 @@ pub enum DedupVerdict {
 pub struct DedupCache {
     window: Duration,
     entries: BTreeMap<u64, Instant>,
+    /// Calls since the last eviction sweep. Amortizes the O(n) `retain`
+    /// scan: with `EVICT_EVERY = 1024`, the per-call cost is roughly
+    /// `O(1) + (n / 1024)`, comfortably under the NFR-P07 target at
+    /// 10K entries.
+    calls_since_evict: u32,
 }
+
+const EVICT_EVERY: u32 = 1024;
 
 impl DedupCache {
     /// Create a new cache with the given suppression `window`.
@@ -43,6 +50,7 @@ impl DedupCache {
         Self {
             window,
             entries: BTreeMap::new(),
+            calls_since_evict: 0,
         }
     }
 
@@ -67,24 +75,38 @@ impl DedupCache {
     /// return `Suppressed` without updating `last_seen` (the key keeps its
     /// original timestamp until the window naturally expires).
     ///
-    /// Evicts expired entries before checking, keeping cache size bounded
-    /// at burst-rate × window.
+    /// Hot path is O(log n): the BTreeMap lookup, an inline window check,
+    /// and an insert. Expired entries are evicted only every
+    /// [`EVICT_EVERY`] calls to bound memory; freshness is enforced
+    /// inline on the Occupied branch.
     pub fn check_and_insert(&mut self, key: u64, at: Instant) -> DedupVerdict {
         use std::collections::btree_map::Entry;
-        self.evict_expired(at);
+        self.calls_since_evict = self.calls_since_evict.saturating_add(1);
+        if self.calls_since_evict >= EVICT_EVERY {
+            self.evict_expired(at);
+            self.calls_since_evict = 0;
+        }
         match self.entries.entry(key) {
             Entry::Vacant(e) => {
                 e.insert(at);
                 DedupVerdict::Fresh
             }
-            Entry::Occupied(_) => DedupVerdict::Suppressed,
+            Entry::Occupied(mut e) => {
+                let seen = *e.get();
+                if at.duration_since(seen) <= self.window {
+                    DedupVerdict::Suppressed
+                } else {
+                    // Expired in place — treat as fresh and refresh stamp
+                    // so the next periodic eviction can still find it
+                    // when it ages out.
+                    *e.get_mut() = at;
+                    DedupVerdict::Fresh
+                }
+            }
         }
     }
 
     fn evict_expired(&mut self, at: Instant) {
-        // O(n) scan; cache size is bounded by burst-rate × window so this
-        // stays cheap for realistic loads. If a future workload requires
-        // it, swap in a min-heap keyed by `last_seen`.
         self.entries
             .retain(|_, &mut seen| at.duration_since(seen) <= self.window);
     }
@@ -157,17 +179,39 @@ mod tests {
     }
 
     #[test]
-    fn expired_entries_are_evicted_on_insert() {
+    fn expired_entries_return_fresh_inline() {
+        // Eviction is amortized (runs every EVICT_EVERY calls), so the
+        // size-bound invariant is delayed; what matters for correctness
+        // is that a stale entry returns Fresh on the next call, not
+        // Suppressed. Verified inline on the Occupied branch.
+        let mut c = cache(10);
+        let t0 = Instant::now();
+        for k in 0..100 {
+            c.check_and_insert(k, t0);
+        }
+        let t_after = t0 + Duration::from_secs(11);
+        // Re-insert one of the seeded keys past the window. It's still
+        // in `entries`, but the inline freshness check must return Fresh.
+        assert_eq!(c.check_and_insert(42, t_after), DedupVerdict::Fresh);
+    }
+
+    #[test]
+    fn amortized_eviction_runs_at_threshold() {
         let mut c = cache(10);
         let t0 = Instant::now();
         for k in 0..100 {
             c.check_and_insert(k, t0);
         }
         assert_eq!(c.len(), 100);
-        // Move past the window — next insert should evict everything older.
         let t_after = t0 + Duration::from_secs(11);
-        assert_eq!(c.check_and_insert(999, t_after), DedupVerdict::Fresh);
-        assert_eq!(c.len(), 1, "all expired entries should be evicted");
+        // Pump past EVICT_EVERY to force an eviction sweep. All seeded
+        // entries are past `window`, so the sweep clears them.
+        for k in 0..EVICT_EVERY {
+            c.check_and_insert(u64::from(k) + 1_000_000, t_after);
+        }
+        // Cache now holds only the post-sweep batch; the original 100
+        // are gone.
+        assert!(c.len() <= EVICT_EVERY as usize, "got {}", c.len());
     }
 
     fn make_finding(source: aotf_core_types::FindingSource, summary: &str) -> Finding {
