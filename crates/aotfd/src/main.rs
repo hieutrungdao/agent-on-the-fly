@@ -226,9 +226,9 @@ async fn drain_findings(
         }
     });
 
-    // FR-10 dedup gate: 90s window suppresses repeat (source, summary)
-    // findings within the window. Phase 2.3 makes the window configurable.
-    let mut dedup = DedupCache::new(Duration::from_secs(90));
+    // FR-10 dedup gate: window configurable via `[dedup] window_secs` in
+    // `~/.aotf/config.toml`; missing/invalid falls back to 90s.
+    let mut dedup = DedupCache::new(aotfd::config::load_dedup_window());
 
     while let Some(finding) = async_rx.recv().await {
         if !should_dispatch(&finding, &mut dedup, Instant::now()) {

@@ -40,6 +40,11 @@ dir = ".aotf-watch"
 # Walking skeleton ships without notification adapters. Telegram + GitHub
 # Actions adapters land in v0.0.3.
 enabled = false
+
+[dedup]
+# FR-10 dedup window in seconds. Repeat (source, summary) findings within
+# this window are recorded as SUPPRESSED and skip diagnose. Default 90.
+window_secs = 90
 "#;
 
 pub fn run(runtime_dir: &Path) -> Result<()> {
