@@ -82,6 +82,17 @@ Turns AOTF from "infrastructure that audits file events" into
   new variants (Suppressed, RateLimited) land without per-variant
   migrations. Criterion bench: hit path 70ns, miss 18µs at 10K cache —
   comfortably under the 100µs NFR target.
+- **Slice B Phase 3 — Rate-limit (FR-11):** per-source token bucket in
+  `aotfd::rate_limit`. `DEFAULT_LIMITS` table: `FileTail` /
+  `DockerStdout` at cap=30 refill=10/s, `Manual` at cap=10 refill=5/s.
+  Daemon's drain loop runs rate-limit *after* dedup so flapping sources
+  can't burn their budget on repeats. Findings that fail
+  `try_acquire` land `RATE_LIMITED` (reason `rate-limit:<Source>`) and
+  skip diagnose + gate. Overrides via `[rate_limit.<source>]
+  capacity / refill_per_sec` in `~/.aotf/config.toml`. README section
+  documents both knobs. Integration tests cover the canonical burst
+  case (10..=13 ALLOW + ≥37 RATE_LIMITED at cap=10 / 50 emits) and
+  per-source isolation (FileTail flood doesn't starve DockerStdout).
 
 ## v0.0.2-alpha.1 — Walking Skeleton (2026-05-08)
 
