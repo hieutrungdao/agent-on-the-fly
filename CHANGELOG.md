@@ -93,6 +93,19 @@ Turns AOTF from "infrastructure that audits file events" into
   documents both knobs. Integration tests cover the canonical burst
   case (10..=13 ALLOW + ≥37 RATE_LIMITED at cap=10 / 50 emits) and
   per-source isolation (FileTail flood doesn't starve DockerStdout).
+- **Slice B Phase 4 — Real pre-push hook (FR-14 partial):** new
+  `aotf-cli/src/pre_push/classifier.rs` maps each staged path to an
+  FR-105 `ActionTier` via simple substring rules (migrations →
+  IRREVERSIBLE; source extensions → REVERSIBLE; tests/docs → DRAFT).
+  `aotf diagnose --pre-push` now reads `git diff --cached --name-only`,
+  classifies, blocks on any IRREVERSIBLE (exit 1, stderr lists offending
+  paths and points at Slice A's FR-106 consent unblock), and audits
+  one row per push (decision Allow/Deny, tier Read, payload carries
+  paths). Config knobs under `[pre_push]`: `enabled`,
+  `non_irreversible_action` (warn/block), `prod_patterns`. Hook body
+  flipped to `exec aotf diagnose --pre-push` so the hook's exit code
+  IS the command's. 4 process-level integration tests + 2 hook-body
+  unit tests cover the contract.
 
 ## v0.0.2-alpha.1 — Walking Skeleton (2026-05-08)
 
