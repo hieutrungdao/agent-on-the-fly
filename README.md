@@ -66,6 +66,33 @@ A single file event produces two audit rows: one from the gatekeeper
 (`DRAFT` tier evaluation) and one from `aotfd`'s diagnose dispatch
 (`diagnose: …` reason, confidence in payload).
 
+#### Docker container watcher
+
+The daemon can also follow a running container's stdout/stderr. Repeat
+`--watch-docker-container <id>` for multiple containers; each runs as
+an isolated tokio task and feeds the same Finding pipeline as the file
+watcher. Only lines starting with known error prefixes (`Error`,
+`error`, `panic`, `Exception`, `FATAL`, `Traceback`, …) become
+Findings — the rest are dropped at source.
+
+```bash
+# Start a container that emits errors.
+cid=$(docker run -d --rm busybox sh -c \
+  'while :; do echo "Error: boom"; sleep 1; done')
+
+AOTF_BACKEND=mock aotfd \
+  --watch-dir .aotf-watch \
+  --watch-docker-container "$cid" &
+
+# `aotf audit ls` now shows DOCKER_STDOUT-sourced rows alongside file events.
+docker kill "$cid"
+kill %1
+```
+
+Same flag is plumbed through `aotf watch --watch-docker-container <id>`.
+Findings flow through the same dedup + rate-limit gates the file watcher
+uses; see the Configuration section below.
+
 ### The fix engine
 
 `aotf fix <finding-id> --yes` runs the five gates (diff preview →
