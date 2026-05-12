@@ -45,6 +45,19 @@ enabled = false
 # FR-10 dedup window in seconds. Repeat (source, summary) findings within
 # this window are recorded as SUPPRESSED and skip diagnose. Default 90.
 window_secs = 90
+
+# FR-11 per-source rate limit (token bucket). Each source gets its own
+# bucket; on `Full` the finding is recorded as RATE_LIMITED and skipped.
+# Uncomment to override the built-in defaults.
+# [rate_limit.file_tail]
+# capacity = 30
+# refill_per_sec = 10
+# [rate_limit.docker_stdout]
+# capacity = 30
+# refill_per_sec = 10
+# [rate_limit.manual]
+# capacity = 10
+# refill_per_sec = 5
 "#;
 
 pub fn run(runtime_dir: &Path) -> Result<()> {

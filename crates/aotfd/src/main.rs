@@ -258,7 +258,8 @@ async fn drain_findings(
         // FR-11 rate-limit: per-source token bucket. Applied *after*
         // dedup so a flapping source can't burn its budget on repeats.
         let limiter = rate_limits.entry(finding.source).or_insert_with(|| {
-            let (cap, refill) = default_limit_for(finding.source);
+            let (cap, refill) = aotfd::config::load_rate_limit_override(finding.source)
+                .unwrap_or_else(|| default_limit_for(finding.source));
             RateLimiter::new(cap, refill)
         });
         if !limiter.try_acquire() {
