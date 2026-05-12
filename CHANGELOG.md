@@ -70,6 +70,18 @@ Turns AOTF from "infrastructure that audits file events" into
   carrying a running `dropped_count`. New `docker-it` feature gates a
   real-Docker integration test (busybox-based) measured at 2.91s
   end-to-end — well under the FR-09 5s SLA.
+- **Slice B Phase 2 — Deduplication (FR-10):** new `aotfd::dedup` module
+  with `DedupCache` (BTreeMap-backed, inline window check, amortized
+  eviction every 1024 calls) and `should_dispatch` gate hashing
+  `(source, summary)` via `DefaultHasher`. Wired into the daemon's
+  drain loop: suppressed findings get a single `Suppressed` audit row
+  (reason `dedup-window-90s`) and never reach diagnose or the
+  gatekeeper. Window configurable via `[dedup] window_secs` in
+  `~/.aotf/config.toml`; missing/corrupt config falls back silently to
+  90s. Storage migration 0003 drops the `decision` CHECK constraint so
+  new variants (Suppressed, RateLimited) land without per-variant
+  migrations. Criterion bench: hit path 70ns, miss 18µs at 10K cache —
+  comfortably under the 100µs NFR target.
 
 ## v0.0.2-alpha.1 — Walking Skeleton (2026-05-08)
 
