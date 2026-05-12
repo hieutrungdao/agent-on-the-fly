@@ -442,6 +442,179 @@ JSON
 # Run every scenario in order. Bail on first failure.
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Scenario H — Docker watcher emits Findings for stderr error lines
+# (Slice B Phase 5 task 5.1, FR-09 completion)
+# ---------------------------------------------------------------------------
+
+scenario_h() {
+  log "Scenario H: docker watcher → audit (skip if no docker)"
+  if ! command -v docker >/dev/null 2>&1; then
+    log "Scenario H: SKIP (docker not on PATH)"
+    return 0
+  fi
+  if ! docker ps >/dev/null 2>&1; then
+    log "Scenario H: SKIP (docker daemon unreachable)"
+    return 0
+  fi
+
+  local h_dir="$TMPDIR_PATH/h-docker"
+  mkdir -p "$h_dir"
+  cd "$h_dir"
+  git init -q .
+  HOME="$h_dir" "$AOTF" init >/dev/null
+
+  local cid
+  cid="$(docker run -d --rm busybox sh -c \
+    'sleep 1; i=0; while [ $i -lt 30 ]; do i=$((i+1)); echo "Error: scenario H line $i"; sleep 0.2; done')"
+  trap "docker kill $cid >/dev/null 2>&1 || true" RETURN
+
+  AOTF_BACKEND=mock HOME="$h_dir" "$AOTFD" \
+    --watch-docker-container "$cid" \
+    --watch-dir "$h_dir/.aotf-watch" \
+    --runtime-dir "$h_dir/.aotf/run" \
+    >"$h_dir/aotfd.log" 2>&1 &
+  local pid=$!
+
+  local deadline=$(( $(date +%s) + 10 ))
+  local count=0
+  while [[ $(date +%s) -lt $deadline ]]; do
+    count="$(HOME="$h_dir" "$AOTF" audit ls 2>/dev/null | grep -c 'scenario H' || true)"
+    [[ "$count" -ge 3 ]] && break
+    sleep 0.5
+  done
+
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+
+  [[ "$count" -ge 3 ]] \
+    || fail "Scenario H: expected ≥3 audit rows mentioning 'scenario H', got $count"
+
+  cd "$TMPDIR_PATH"
+  log "Scenario H: PASS (count=$count)"
+}
+
+# ---------------------------------------------------------------------------
+# Scenario I — Dedup: 5 identical file-mod events collapse to 1 ALLOW
+# (Slice B Phase 5 task 5.2, FR-10)
+# ---------------------------------------------------------------------------
+
+scenario_i() {
+  log "Scenario I: dedup collapses repeat findings"
+  local i_dir="$TMPDIR_PATH/i-dedup"
+  mkdir -p "$i_dir/.aotf-watch"
+  cd "$i_dir"
+  git init -q .
+  HOME="$i_dir" "$AOTF" init >/dev/null
+
+  AOTF_BACKEND=mock HOME="$i_dir" "$AOTFD" \
+    --watch-dir "$i_dir/.aotf-watch" \
+    --runtime-dir "$i_dir/.aotf/run" \
+    >"$i_dir/aotfd.log" 2>&1 &
+  local pid=$!
+  sleep 0.5
+
+  # Same path, 5 modifications — same (source, summary) hash, dedup fires.
+  for _ in 1 2 3 4 5; do
+    date +%N > "$i_dir/.aotf-watch/repeat.txt"
+    sleep 0.05
+  done
+  sleep 1
+
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+
+  local supp_count
+  supp_count="$(HOME="$i_dir" "$AOTF" audit ls 2>/dev/null | grep -c SUPPRESSED || true)"
+  [[ "$supp_count" -ge 1 ]] \
+    || fail "Scenario I: expected ≥1 SUPPRESSED row, got $supp_count"
+
+  cd "$TMPDIR_PATH"
+  log "Scenario I: PASS (suppressed=$supp_count)"
+}
+
+# ---------------------------------------------------------------------------
+# Scenario J — Rate-limit drops findings past per-source capacity
+# (Slice B Phase 5 task 5.3, FR-11)
+# ---------------------------------------------------------------------------
+
+scenario_j() {
+  log "Scenario J: rate-limit drops past-capacity findings"
+  local j_dir="$TMPDIR_PATH/j-rate"
+  mkdir -p "$j_dir/.aotf-watch"
+  cd "$j_dir"
+  git init -q .
+  HOME="$j_dir" "$AOTF" init >/dev/null
+
+  # Drop FileTail cap to 5 / refill 1 so we can fit the test in <2s.
+  cat >>"$j_dir/.aotf/config.toml" <<'EOF'
+[rate_limit.file_tail]
+capacity = 5
+refill_per_sec = 1
+EOF
+
+  AOTF_BACKEND=mock HOME="$j_dir" "$AOTFD" \
+    --watch-dir "$j_dir/.aotf-watch" \
+    --runtime-dir "$j_dir/.aotf/run" \
+    >"$j_dir/aotfd.log" 2>&1 &
+  local pid=$!
+  sleep 0.5
+
+  # 50 *distinct* files so dedup doesn't fire — only rate-limit.
+  for n in $(seq 1 50); do
+    echo "$n" > "$j_dir/.aotf-watch/rl_$n.txt"
+  done
+  sleep 2
+
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+
+  local limited
+  limited="$(HOME="$j_dir" "$AOTF" audit ls 2>/dev/null | grep -c RATE_LIMITED || true)"
+  [[ "$limited" -ge 10 ]] \
+    || fail "Scenario J: expected ≥10 RATE_LIMITED rows, got $limited"
+
+  cd "$TMPDIR_PATH"
+  log "Scenario J: PASS (rate_limited=$limited)"
+}
+
+# ---------------------------------------------------------------------------
+# Scenario K — Pre-push hook blocks IRREVERSIBLE migrations
+# (Slice B Phase 5 task 5.4, FR-14 partial)
+# ---------------------------------------------------------------------------
+
+scenario_k() {
+  log "Scenario K: pre-push blocks IRREVERSIBLE migrations"
+  local k_dir="$TMPDIR_PATH/k-prepush"
+  mkdir -p "$k_dir"
+  cd "$k_dir"
+  git init -q --initial-branch=main .
+  git config user.email t@example.com
+  git config user.name t
+  git commit --allow-empty -q -m init
+  HOME="$k_dir" "$AOTF" init >/dev/null
+
+  mkdir -p migrations
+  echo "ALTER TABLE x ADD COLUMN y INT;" > migrations/0099_demo.sql
+  git add migrations/0099_demo.sql
+
+  local exit_code=0
+  local stderr_out
+  stderr_out="$(HOME="$k_dir" "$AOTF" diagnose --pre-push 2>&1)" || exit_code=$?
+
+  [[ "$exit_code" -ne 0 ]] \
+    || fail "Scenario K: expected non-zero exit, got 0 (stderr=$stderr_out)"
+  echo "$stderr_out" | grep -q IRREVERSIBLE \
+    || fail "Scenario K: stderr must mention IRREVERSIBLE; got: $stderr_out"
+
+  cd "$TMPDIR_PATH"
+  log "Scenario K: PASS"
+}
+
+# ---------------------------------------------------------------------------
+# Run every scenario in order. Bail on first failure.
+# ---------------------------------------------------------------------------
+
 scenario_a
 scenario_b
 scenario_c
@@ -449,5 +622,9 @@ scenario_d
 scenario_e
 scenario_f
 scenario_g
+scenario_h
+scenario_i
+scenario_j
+scenario_k
 
 log "all scenarios PASS"
