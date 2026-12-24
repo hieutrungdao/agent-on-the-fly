@@ -6,16 +6,13 @@ Behavioral guidelines for Claude working in this repository. Adapted from [forre
 
 ## Project Context
 
-Agent on the Fly (AOTF) is a pre-alpha, open-source (Apache-2.0) multi-agent SDLC companion built on the Claude Agent SDK. The v0.0.2-alpha.1 walking skeleton ships runnable code (8-crate Rust workspace + Bun agent) proving the file-watch → gate → audit-log path; the four product pillars are not yet implemented. Canonical product thinking lives in [`docs/`](./docs).
+Agent on the Fly (AOTF) is a pre-alpha, open-source (Apache-2.0) multi-agent SDLC companion built on the Claude Agent SDK, being rebuilt around self-evolving agents. The SDLC agents (fix first; pre-push risk, review, QA and agent ops later) improve their own text-space artifacts (skills, prompts, tool descriptions) from their own runs. An edit is promoted only if it beats a freshly re-run incumbent on a sealed holdout the editor never saw, under a gate fixed before the run. Canonical product thinking lives in [`docs/spec.md`](./docs/spec.md).
 
-Every scope decision should anchor to one of four pillars:
+Code today: a Rust workspace with the `aotf-evolve` trust core (pre-registered gate, sealed-holdout splits, git-backed artifact store, one pass of the loop), the Slice B fix engine and audit ledger, and a Bun agent package slated for removal.
 
-1. **Proactive DevOps Loop** — pre-push simulation, risk scoring, auto-fix PRs
-2. **AI QA Agent** — LLM + Playwright + Chrome DevTools for autonomous exploration
-3. **ML/LLM Lifecycle Manager** — git-native versioning, drift detection, closed-loop retraining
-4. **AI Agent Operations** — agent run tracking, behavior logging, deviation detection, cost tracking, shadow pipelines
+Every scope decision should anchor to the evolution loop or to an SDLC stage it is applied to. Work outside that belongs in an issue, not a PR.
 
-Work outside the pillars belongs in an issue, not a PR.
+Trust boundary: anything that decides promotion (splits, gate, ledger, artifact store) lives in Rust and cannot be edited by the agent being evolved. Experiments (editors, eval adapters, analysis) live outside the trust core and only return candidates or scores; they never promote and never write the ledger.
 
 ## 1. Think Before Coding
 
@@ -87,13 +84,10 @@ Full taxonomy and per-finding authorization model: [`docs/architecture.md`](./do
 ## Repo Conventions
 
 - **Canonical docs (read these first; update on scope changes):**
-  - [`docs/PRD.md`](./docs/PRD.md) — canonical product spec (v2.0.1, 107 FRs / 41 NFRs).
-  - [`docs/architecture.md`](./docs/architecture.md) — current architecture, regenerated 2026-04-26 against PRD v2.0.1. Lists `CLAUDE.md` as an input — keep this file consistent with it.
-- **Historical / deprecated docs (read for context, do not edit as if canonical):**
-  - [`docs/epics.md`](./docs/epics.md) — v1.1, scope-shifted; awaits regeneration against PRD v2.0.1.
-  - [`docs/product-brief.md`](./docs/product-brief.md) — 2026-04-04 concept brief; vision intact, scope outdated.
-  - [`docs/ux-research-inputs.md`](./docs/ux-research-inputs.md) — preserved historical extraction; PRD §5/§6/§8 supersede.
-- **When docs conflict:** PRD v2.0.1 is canonical. If architecture and PRD disagree, raise it — don't pick silently.
+  - [`docs/spec.md`](./docs/spec.md) — the rebuild spec: goal, loop, gate, architecture, milestones.
+  - [`docs/architecture.md`](./docs/architecture.md) — pre-rebuild architecture. The ActionTier taxonomy, Finding v1 and audit-log sections still apply; the four-pillar and hosted-tier sections are superseded by the spec.
+- **Archived (read for context, do not edit as if canonical):** everything in [`docs/archive/`](./docs/archive) — the four-pillar PRD, epics, product brief, UX research, and the walking-skeleton and Slice B build logs.
+- **When docs conflict:** the spec wins on scope. If architecture and spec disagree, raise it — don't pick silently.
 - **Gitignored (local working state):** `_bmad/`, `_bmad-output/`, `.claude/`, `node_modules/`.
 - **License:** Apache-2.0. New source files should carry the standard Apache header once the codebase lands.
 - **Commits:** Conventional style (`chore:`, `feat:`, `fix:`, `docs:`). Subject short; body explains *why*, not *what*.

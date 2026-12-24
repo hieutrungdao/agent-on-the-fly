@@ -9,12 +9,12 @@
 
 ## Project Status
 
-**Pre-alpha — walking-skeleton MVP is landing in stages.** The PRD,
-architecture, and epics live in [`docs/`](./docs); a demoable wedge of
-the Proactive DevOps pillar (file watcher → AI diagnosis → 5-gate fix
-engine with auto-rollback) is being built out per
-[`docs/MVP-PROGRESS.md`](./docs/MVP-PROGRESS.md). If you're interested
-in shaping the design, feedback on the docs is extremely welcome.
+**Pre-alpha, being rebuilt around self-evolving agents.** The repository holds two things:
+
+- **`aotf-evolve`** (new): the trust core of the evolution loop. A pre-registered gate, sealed-holdout splits with leak scanning, a git-backed artifact store (promotion is a commit, rollback is a revert), and one pass of the loop that records every step in the audit ledger. Tested without any model by a deterministic toy task. See [`docs/spec.md`](./docs/spec.md).
+- **The Slice B tooling**: file and Docker log watchers, AI diagnosis, the five-gate fix engine with auto-rollback, and the ActionTier gatekeeper. Documented in the Quickstart below. The fix engine is the first SDLC stage the loop will evolve.
+
+What does not exist yet: model-backed editors and evaluators, a τ-bench adapter, and the CLI commands `aotf evolve` and `aotf gate`. The original four-pillar PRD is archived in [`docs/archive/`](./docs/archive).
 
 ## Quickstart
 
@@ -153,73 +153,26 @@ defaults silently — a broken config cannot stop the daemon from starting.
   `sqlite3 ~/.aotf/run/audit.db "SELECT finding_id FROM audit_entry"`
   until a `--no-truncate` / `--format json` flag lands.
 
-See [`docs/MVP-PROGRESS.md`](./docs/MVP-PROGRESS.md) for the full task
-list, [`docs/`](./docs) for the canonical PRD + architecture, and
+See [`docs/spec.md`](./docs/spec.md) for the current spec and
 [`CHANGELOG.md`](./CHANGELOG.md) for what shipped.
 
 ## What It Is
 
-AOTF applies software engineering rigor to both code *and* ML/LLM artifacts across the full SDLC. Instead of a chatbot that answers questions, it's a background orchestrator that spawns specialized sub-agents to catch problems before they ship.
+AOTF is a multi-agent SDLC companion whose agents improve themselves, safely. Agents that review, fix, test and triage keep their skills and prompts in git. A proposer suggests a bounded edit, and the edit is promoted only if it beats the current version, freshly re-run, on tasks the proposer never saw, under a rule written down before the run.
 
-### Three Core Pillars
+Why the gate is the product: self-editing loops attack their own scorer, and gains measured on the data used to select an edit mostly do not survive on held-out data. Independent audits of self-improving agent papers found most fail basic validity controls. So the judge lives in Rust, outside the evolved agent's reach, and every promotion leaves an audit row with its undo path.
 
-1. **Proactive DevOps Loop** — Pre-push simulation, risk scoring, auto-fix PRs, smart CI that focuses test effort where risk is highest.
-2. **AI QA Agent** — LLM + Playwright + Chrome DevTools for autonomous exploration, bug narration, self-healing tests, and automated bug tracing.
-3. **ML/LLM Lifecycle Manager** — Git-native model versioning (Git LFS + DVC), drift detection, closed-loop retraining, and prompt-engineering rigor (versioning, A/B testing, injection firewall).
+### The loop
 
-### Why This, Why Now
+Run with pinned artifacts, trace every run, propose a bounded edit, evaluate candidate and incumbent on evolve, validation and sealed-holdout splits, gate by the pre-registered rule, then promote (a git commit) or reject. Full detail in [`docs/spec.md`](./docs/spec.md).
 
-Existing tooling treats code, ML models, and LLM prompts as separate worlds — each with its own disconnected observability, versioning, and quality story. AOTF unifies them behind one agent that reads your logs, traces your bugs, runs your tests, and learns your codebase's failure patterns over time. The moat is compounding: every interaction makes AOTF smarter about *your* project specifically.
+### Stack
 
-## Architecture (Summary)
-
-- **Deployment model:** Hybrid — local agent (your data stays in your org) + optional hosted intelligence layer (anonymized cross-org patterns).
-- **Agent framework:** [Claude Agent SDK](https://docs.anthropic.com/en/api/agent-sdk) — AOTF is the orchestrator; specialized sub-agents spawn on demand.
-- **Open core:** The local agent is Apache-2.0. Hosted intelligence is a separate subscription tier.
-
-Full architecture lives in [`docs/architecture.md`](./docs/architecture.md). PRD in [`docs/PRD.md`](./docs/PRD.md). Epics in [`docs/epics.md`](./docs/epics.md).
-
-## Planned Tech Stack
-
-| Area | Tooling |
-|---|---|
-| Agent framework | Claude Agent SDK |
-| Browser / QA | Playwright, Chrome DevTools MCP |
-| Observability | Vector → ClickHouse, OpenTelemetry → Jaeger, Prometheus → Grafana |
-| ML tracking | Git LFS + DVC, W&B / MLflow (abstracted) |
-| LLM monitoring | LangSmith + custom prompt registry |
-| Data | ClickHouse (time-series), Qdrant / Weaviate (vector), PostgreSQL |
-| Interfaces | VS Code extension, GitHub / GitLab app, Slack bot, CLI, Next.js dashboard |
-
-## MVP (v0.1) Scope
-
-1. Git hook integration — pre-push analysis
-2. Risk scoring engine — LLM + historical-data driven
-3. Playwright + Chrome AI QA test runner with LLM evaluation
-4. Basic dashboard (errors, risk scores, test results)
-
-Tracking in [`docs/epics.md`](./docs/epics.md).
+Rust core (`aotf-evolve`, `aotf-gatekeeper`, `aotf-storage`, `aotfd`, `aotf-cli`), Python scripts on demand for experiments, the Claude Agent SDK as the agent runtime.
 
 ## Getting Involved
 
-The walking-skeleton wedge is now runnable end-to-end (see Quickstart).
-High-leverage contributions:
-
-- **Try the wedge.** Run `scripts/dogfood.sh` against a fresh tempdir
-  and report anything that surprises you — UX gaps, error messages
-  that don't help, missing flags. The Quickstart's "Known
-  limitations" list is the current honest accounting; finding more is
-  useful.
-- **Feedback on the planning docs.** PRD, architecture, and epic
-  scope all welcome critical reads. Open an issue with comments.
-- **Challenge the three-pillar framing.** Anything missing, or
-  over-scoped for v0.1?
-- **Share related prior art.** Tools that tried this, tools that
-  failed, research papers — all useful inputs for the design pass on
-  the next wedge (FR-106 consent token, real `claude-code` driver,
-  Telegram adapter).
-
-A proper `CONTRIBUTING.md` lands once the v0.0.3 release pass closes.
+Feedback on the spec is the most useful thing right now, especially on the gate rules and on which SDLC stage should be evolved first. Open an issue.
 
 ## License
 
