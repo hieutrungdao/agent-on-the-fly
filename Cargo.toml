@@ -38,6 +38,8 @@ aotf-core-types = { path = "crates/aotf-core-types" }
 aotf-ipc-protocol = { path = "crates/aotf-ipc-protocol" }
 aotf-storage = { path = "crates/aotf-storage" }
 aotf-plugin-api = { path = "crates/aotf-plugin-api" }
+aotf-gatekeeper = { path = "crates/aotf-gatekeeper" }
+aotf-evolve = { path = "crates/aotf-evolve" }
 aotf-diagnose = { path = "crates/aotf-diagnose" }
 
 [profile.release]

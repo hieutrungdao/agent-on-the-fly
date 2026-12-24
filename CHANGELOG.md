@@ -9,9 +9,12 @@ are allowed to break wire and storage formats freely (per architecture line
 
 Turns AOTF from "infrastructure that audits file events" into
 "infrastructure that diagnoses an error and proposes a gated fix."
-50 tasks across 5 phases tracked in [`docs/MVP-PROGRESS.md`](./docs/MVP-PROGRESS.md).
+50 tasks across 5 phases tracked in [`docs/MVP-PROGRESS.md`](./docs/archive/MVP-PROGRESS.md).
 
 ### Added
+
+- **Self-evolution trust core (`aotf-evolve`):** pre-registered gate spec sealed by SHA-256 digest; evolve / validation / sealed-holdout splits with whole-token leak scanning and a proposer view that cannot carry holdout ids; pure promotion gate (hard rejects, paired lower-bound promotion, needs-human when the holdout cannot resolve the effect, judge advisory only); git-backed artifact store (promotion is a commit, rollback is a revert, promotion refused without a committed spec); one-pass loop recording each step in the audit ledger under an `ActionTier`. E1 tests drive it with a deterministic toy task: no-op, random and harmful edits rejected, leaks and protected-path edits stopped before evaluation, false-promotion rate and interval calibration checked empirically.
+- **Docs:** old four-pillar docs moved to `docs/archive/`; new `docs/spec.md`; README and CLAUDE.md rewritten for the rebuild.
 
 - **Phase 0 — Foundation hardening:** `cargo-deny` config + CI step;
   FR-105 invariant tests (AC.1 IRREVERSIBLE-without-consent denial,
@@ -152,7 +155,9 @@ works end-to-end.
   Linux x86_64 build that publishes the binaries and `install.sh` to the
   GitHub Release.
 - **Install script** (`scripts/install.sh`) — `curl | sh`-friendly
-  Linux/macOS x86_64 installer that drops `aotf` into `~/.local/bin`.
+  Linux x86_64 installer that drops `aotf` into `~/.local/bin`. macOS and
+  aarch64 are not yet supported; the script exits with an error on those
+  platforms.
 
 ### Walking-skeleton policy
 

@@ -25,6 +25,8 @@ supersedes: 'pre-2026-04-26 v1.1 Python subset (git ref 985bafc, scope-shifted 2
 
 # Agent on the Fly — Architecture Decision Document
 
+> **Partly superseded (December 2026).** AOTF was rebuilt around self-evolving agents; see [`spec.md`](./spec.md). The ActionTier taxonomy, Finding v1 and audit-log sections still apply. The four-pillar scope, hosted intelligence tier and the planned ClickHouse/Qdrant/Grafana stack do not. Input documents named below now live in [`archive/`](./archive).
+
 _This document builds collaboratively through step-by-step discovery. Sections are appended as we work through each architectural decision together._
 
 _Supersedes the pre-2026-04-26 v1.1 Python subset (git commit `985bafc`, scope-shifted 2026-04-19)._
