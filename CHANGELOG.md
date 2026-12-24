@@ -5,6 +5,108 @@ All notable changes to AOTF are documented in this file. Format follows
 are allowed to break wire and storage formats freely (per architecture line
 545).
 
+## [Unreleased] — MVP Demoable Wedge
+
+Turns AOTF from "infrastructure that audits file events" into
+"infrastructure that diagnoses an error and proposes a gated fix."
+50 tasks across 5 phases tracked in [`docs/MVP-PROGRESS.md`](./docs/MVP-PROGRESS.md).
+
+### Added
+
+- **Phase 0 — Foundation hardening:** `cargo-deny` config + CI step;
+  FR-105 invariant tests (AC.1 IRREVERSIBLE-without-consent denial,
+  AC.2 mutation tripwire via `--features mutation`, AC.5 source-scan
+  method-coverage); audit-log migration `0002` adds FR-66 IRREVERSIBLE
+  consent columns (`approver`, `approver_reason`, `consent_token_id`,
+  `assertion_hash`); NFR-R02 SIGKILL durability test (200 entries
+  paced 5ms each, killed mid-batch, every ACKed id persists); pre-push
+  hook scaffold installed by `aotf init`.
+- **Phase 1 — AI diagnosis subprocess (FR-17–21, FR-61, FR-63):** new
+  `aotf-diagnose` crate with `BackendDriver` trait, `DiagnosisOutput`
+  wire struct, `MockDriver` (gated on `cfg(test)` / `feature = "mock"`),
+  `ClaudeCodeDriver` subprocess wrapper, FR-18 `compute_confidence`
+  formula. Wired into `aotfd::diagnose_dispatch` so each emitted
+  Finding spawns a diagnose task that records a Decision audit row.
+  New CLI commands `aotf diagnose <id>` and
+  `aotf decisions [--since <duration>]`.
+- **Phase 2 — Five-gate fix engine (FR-23–27, FR-29, FR-33):**
+  `aotf fix <finding-id>` with diff preview / confidence floor /
+  blast radius / rollback-ref tag / per-repo mutex gates;
+  `git apply` patch application with rollback-tag cleanup on apply
+  failure; post-apply `cargo build && cargo test` verify with
+  auto-rollback to the rollback tag on failure (FR-33); IRREVERSIBLE
+  tier escalation explicitly denied at the orchestrator until FR-106
+  consent-token wiring lands. New CLI command
+  `aotf rollback <finding-id>` (FR-29). Every fix outcome
+  (allow / deny / auto-rollback / manual-rollback) writes one
+  audit_entry row tagged with a category prefix
+  (`fix:` / `rollback:`).
+- **Phase 3 — Dogfood scenarios:** `scripts/dogfood.sh` exercises the
+  full user loop end-to-end against the release binaries — Scenario A
+  (`aotf init`), B (watcher emits Finding → mock diagnose), C (fix
+  blocked at gate 2), D (high-confidence fix applies, real
+  `cargo build && cargo test` passes), E (verify failure →
+  auto-rollback restores HEAD + working tree), F (manual rollback +
+  audit row), G (multi-file fix denied at IRREVERSIBLE escalation).
+  README Quickstart updated to mirror Scenarios A and B.
+- **Phase 4 — Final verification:** clean-checkout
+  `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && bash scripts/e2e_demo.sh && bun test`
+  all green; `bash scripts/dogfood.sh` exits 0 with all 7 scenarios PASS;
+  no stray `TODO(wedge)` markers in source.
+- **Slice B Phase 0 — Watcher abstraction & primitives:** `WatcherSource`
+  trait + `FileWatcherSource` impl behind it (no behavior change),
+  `DockerStdout` payload convention spec'd in rustdoc + `valid_docker.json`
+  round-trip fixture, `DedupCache` (BTreeMap-backed, lazy eviction) and
+  `RateLimiter` (token-bucket) primitives added to `aotfd` with no callers
+  yet — Phases 2 & 3 will wire them in.
+- **Slice B Phase 1 — Docker container log watcher (FR-09 completion):**
+  `bollard` 0.21 added behind a default-on `docker` feature;
+  `DockerWatcherSource` follows stdout/stderr from `/var/run/docker.sock`,
+  filters by error-prefix table, and emits one `Finding` per matching line.
+  Daemon takes repeated `--watch-docker-container <id>` flags (also
+  surfaced via `aotf watch`); each spawns an isolated tokio task whose
+  `WatcherHandle` aborts on drop. Findings channel is now bounded
+  (`sync_channel(100)`); on `Full` watchers drop with a `tracing::warn!`
+  carrying a running `dropped_count`. New `docker-it` feature gates a
+  real-Docker integration test (busybox-based) measured at 2.91s
+  end-to-end — well under the FR-09 5s SLA.
+- **Slice B Phase 2 — Deduplication (FR-10):** new `aotfd::dedup` module
+  with `DedupCache` (BTreeMap-backed, inline window check, amortized
+  eviction every 1024 calls) and `should_dispatch` gate hashing
+  `(source, summary)` via `DefaultHasher`. Wired into the daemon's
+  drain loop: suppressed findings get a single `Suppressed` audit row
+  (reason `dedup-window-90s`) and never reach diagnose or the
+  gatekeeper. Window configurable via `[dedup] window_secs` in
+  `~/.aotf/config.toml`; missing/corrupt config falls back silently to
+  90s. Storage migration 0003 drops the `decision` CHECK constraint so
+  new variants (Suppressed, RateLimited) land without per-variant
+  migrations. Criterion bench: hit path 70ns, miss 18µs at 10K cache —
+  comfortably under the 100µs NFR target.
+- **Slice B Phase 3 — Rate-limit (FR-11):** per-source token bucket in
+  `aotfd::rate_limit`. `DEFAULT_LIMITS` table: `FileTail` /
+  `DockerStdout` at cap=30 refill=10/s, `Manual` at cap=10 refill=5/s.
+  Daemon's drain loop runs rate-limit *after* dedup so flapping sources
+  can't burn their budget on repeats. Findings that fail
+  `try_acquire` land `RATE_LIMITED` (reason `rate-limit:<Source>`) and
+  skip diagnose + gate. Overrides via `[rate_limit.<source>]
+  capacity / refill_per_sec` in `~/.aotf/config.toml`. README section
+  documents both knobs. Integration tests cover the canonical burst
+  case (10..=13 ALLOW + ≥37 RATE_LIMITED at cap=10 / 50 emits) and
+  per-source isolation (FileTail flood doesn't starve DockerStdout).
+- **Slice B Phase 4 — Real pre-push hook (FR-14 partial):** new
+  `aotf-cli/src/pre_push/classifier.rs` maps each staged path to an
+  FR-105 `ActionTier` via simple substring rules (migrations →
+  IRREVERSIBLE; source extensions → REVERSIBLE; tests/docs → DRAFT).
+  `aotf diagnose --pre-push` now reads `git diff --cached --name-only`,
+  classifies, blocks on any IRREVERSIBLE (exit 1, stderr lists offending
+  paths and points at Slice A's FR-106 consent unblock), and audits
+  one row per push (decision Allow/Deny, tier Read, payload carries
+  paths). Config knobs under `[pre_push]`: `enabled`,
+  `non_irreversible_action` (warn/block), `prod_patterns`. Hook body
+  flipped to `exec aotf diagnose --pre-push` so the hook's exit code
+  IS the command's. 4 process-level integration tests + 2 hook-body
+  unit tests cover the contract.
+
 ## v0.0.2-alpha.1 — Walking Skeleton (2026-05-08)
 
 First runnable release. Proves the full Rust workspace + Bun agent compiles,

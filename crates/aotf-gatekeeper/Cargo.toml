@@ -12,6 +12,13 @@ description = "AOTF safety gatekeeper: enforces ActionTier policy before any act
 name = "aotf-gatekeeper"
 path = "src/main.rs"
 
+[features]
+# FR-105 AC.2: when enabled, gate::evaluate flips allow<->deny on every
+# verdict. Existing integration tests must fail under this feature, proving
+# the test suite covers the per-tier policy. Must NEVER be enabled in
+# release builds; CI mutation runs use --features mutation explicitly.
+mutation = []
+
 [dependencies]
 aotf-core-types = { workspace = true }
 aotf-ipc-protocol = { workspace = true }

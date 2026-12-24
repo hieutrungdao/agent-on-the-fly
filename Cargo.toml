@@ -24,13 +24,21 @@ anyhow = "1"
 thiserror = "1"
 ts-rs = { version = "10", features = ["serde-compat", "serde-json-impl", "uuid-impl"] }
 insta = { version = "1", features = ["json"] }
+fs2 = "0.4"
 tempfile = "3"
+toml = "0.8"
 uuid = { version = "1", features = ["v7", "serde"] }
+
+bollard = { version = "0.21", default-features = false, features = ["pipe"] }
+futures-util = "0.3"
+sha2 = "0.10"
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 aotf-core-types = { path = "crates/aotf-core-types" }
 aotf-ipc-protocol = { path = "crates/aotf-ipc-protocol" }
 aotf-storage = { path = "crates/aotf-storage" }
 aotf-plugin-api = { path = "crates/aotf-plugin-api" }
+aotf-diagnose = { path = "crates/aotf-diagnose" }
 
 [profile.release]
 lto = "thin"

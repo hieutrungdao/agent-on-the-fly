@@ -14,14 +14,14 @@ use serde_json::json;
 use tempfile::tempdir;
 
 fn entry(finding_id: &str, tier: ActionTier, decision: AuditDecision) -> NewAuditEntry {
-    NewAuditEntry {
-        finding_id: finding_id.into(),
+    NewAuditEntry::new(
+        finding_id,
         tier,
         decision,
-        reason: "test".into(),
-        created_micros: 0,
-        payload: json!({"src": "test"}),
-    }
+        "test",
+        0,
+        json!({"src": "test"}),
+    )
 }
 
 #[test]
@@ -89,6 +89,50 @@ fn payload_roundtrips_through_json() {
     let back = s.list(None).unwrap();
     assert_eq!(back.len(), 1);
     assert_eq!(back[0].payload, payload);
+}
+
+#[test]
+fn fr_66_consent_fields_round_trip() {
+    // Default (None) and explicit Some(...) values must both survive the
+    // append -> SQLite -> list round trip. The IRREVERSIBLE-tier columns
+    // are FR-66 audit fields; populating them is mandatory once FR-106
+    // wires the consent-token flow, but the schema must already accept
+    // and preserve them today.
+    let dir = tempdir().unwrap();
+    let s = Storage::open(dir.path().join("aotf.db")).unwrap();
+
+    s.append(entry("no-consent", ActionTier::Draft, AuditDecision::Allow))
+        .unwrap();
+    s.append(
+        entry(
+            "with-consent",
+            ActionTier::ExecuteIrreversible,
+            AuditDecision::Allow,
+        )
+        .with_irreversible_consent(
+            "alice@example.com",
+            "Production hot-fix approved per incident #4242 — long enough reason",
+            "ct_01HZX9P3F7B0SWPK7GX3X4M7Q2",
+            "deadbeef".repeat(8),
+        ),
+    )
+    .unwrap();
+
+    let entries = s.list(None).unwrap();
+    assert_eq!(entries.len(), 2);
+
+    assert_eq!(entries[0].approver, None);
+    assert_eq!(entries[0].approver_reason, None);
+    assert_eq!(entries[0].consent_token_id, None);
+    assert_eq!(entries[0].assertion_hash, None);
+
+    assert_eq!(entries[1].approver.as_deref(), Some("alice@example.com"));
+    assert_eq!(
+        entries[1].consent_token_id.as_deref(),
+        Some("ct_01HZX9P3F7B0SWPK7GX3X4M7Q2")
+    );
+    assert!(entries[1].approver_reason.as_ref().unwrap().len() >= 20);
+    assert_eq!(entries[1].assertion_hash.as_deref().unwrap().len(), 64);
 }
 
 #[test]

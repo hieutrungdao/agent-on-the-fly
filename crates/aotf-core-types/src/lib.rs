@@ -59,6 +59,19 @@ impl ActionTier {
 
 /// Where a [`Finding`] came from. Walking-skeleton scope is `FileTail`,
 /// `DockerStdout`, and `Manual`. Polled sources (Loki, Datadog) are Growth.
+///
+/// # Payload conventions per source
+///
+/// `payload` is a free-form `serde_json::Value` on the wire, but each source
+/// has a documented shape. New variants must document their convention here
+/// and add a round-trip fixture under `fixtures/finding-v1/`.
+///
+/// - `FileTail` — `{ "path": String }` — absolute or watch-relative path.
+/// - `DockerStdout` — `{ "container_id": String, "stream": "stdout" | "stderr" }`
+///   — `container_id` is the full 64-char Docker container id (not the
+///   short 12-char form). `stream` distinguishes which std stream the line
+///   came from. The Finding `summary` is the log line itself.
+/// - `Manual` — empty object `{}` or arbitrary user-supplied JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[ts(export)]
@@ -197,12 +210,24 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_micros(&self) -> i64 {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time before UNIX_EPOCH")
-            .as_micros() as i64
+        now_micros()
     }
+}
+
+/// Wall-clock microseconds since UNIX_EPOCH. Equivalent to
+/// `SystemClock.now_micros()` but as a free function for the common
+/// case where injectable time isn't needed; tests requiring a fake
+/// clock should depend on the [`Clock`] trait + a custom impl instead.
+///
+/// Returns `0` if the clock is set before UNIX_EPOCH (impossible on
+/// any modern system; this matches the prior ad-hoc duplicates that
+/// fell back to 0 on error).
+pub fn now_micros() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as i64)
+        .unwrap_or(0)
 }
 
 // -- Tests --------------------------------------------------------------------

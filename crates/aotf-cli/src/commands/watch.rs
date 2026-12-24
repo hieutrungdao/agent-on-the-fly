@@ -10,7 +10,7 @@ use std::process::Stdio;
 use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-pub async fn run(runtime_dir: &Path, watch_dir: &Path) -> Result<()> {
+pub async fn run(runtime_dir: &Path, watch_dir: &Path, docker_containers: &[String]) -> Result<()> {
     let aotfd = locate_sibling("aotfd")
         .ok_or_else(|| anyhow::anyhow!("could not find aotfd next to this binary"))?;
 
@@ -19,11 +19,15 @@ pub async fn run(runtime_dir: &Path, watch_dir: &Path) -> Result<()> {
     std::fs::create_dir_all(runtime_dir)
         .with_context(|| format!("create runtime dir {runtime_dir:?}"))?;
 
-    let mut child = tokio::process::Command::new(&aotfd)
-        .arg("--watch-dir")
+    let mut cmd = tokio::process::Command::new(&aotfd);
+    cmd.arg("--watch-dir")
         .arg(watch_dir)
         .arg("--runtime-dir")
-        .arg(runtime_dir)
+        .arg(runtime_dir);
+    for cid in docker_containers {
+        cmd.arg("--watch-docker-container").arg(cid);
+    }
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
